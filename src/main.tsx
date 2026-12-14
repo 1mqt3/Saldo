@@ -5,11 +5,11 @@ import type { ChangeEvent, ReactNode } from 'react'
 import {
   ArrowDownToLine, ArrowUpFromLine, ChartPie, ChevronRight, CircleHelp,
   Clock3, House, LayoutGrid, LockKeyhole, Moon, MoreHorizontal, Pencil, Plus, ReceiptText, RefreshCw, Repeat2,
-  Settings2, Smartphone, Sun, Tags, Wallet,
+  Settings2, Smartphone, Sun, Tags, Wallet, Search, X, CalendarCheck,
 } from 'lucide-react'
 import {
   actualEntries, appendMoneyManagerEntries, categoryReplacement, createBackup, dateKey, dateLabel, deleteCategory, entriesInRange, frequencies,
-  money, monthLabel, nextOccurrenceIndex, occurrence, offsetMonth, periodLabel, rangeFor,
+  money, monthLabel, nextOccurrenceIndex, occurrence, offsetDay, offsetMonth, periodLabel, rangeFor,
   readBackup, readImport, recentCategories, saveCategory, shiftPeriod, totals, unchangedIndex,
 } from './model.ts'
 import type { Category, DataImport, Entry, Kind, Ledger, Period, Rule } from './model.ts'
@@ -19,7 +19,7 @@ import type { AndroidInfo } from './android.ts'
 import type { AndroidRelease } from './android-release.ts'
 import {
   CategoryBadge, CategoryEditor, CategorySettingsList, Choice, Confirm, Dialog, Empty, EntryList, Flow, OperationEditor,
-  Pager, SpendingChart, useInstallPrompt,
+  Pager, SpendingChart, SpendingSummary, BalanceLine, useInstallPrompt,
 } from './ui.tsx'
 import type { OperationDraft } from './ui.tsx'
 import '@fontsource-variable/manrope/wght.css'
@@ -83,6 +83,7 @@ function App() {
   const [month, setMonth] = useState(() => offsetMonth(dateKey(), 0))
   const [period, setPeriod] = useState<Period>('month')
   const [anchor, setAnchor] = useState(dateKey)
+  const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Kind | 'all'>('all')
   const [modal, setModal] = useState<Modal | null>(null)
   const [toast, setToast] = useState<{ message: string; error: boolean } | null>(null)
@@ -199,7 +200,11 @@ function App() {
         current.entries[index] = next
       }
     })
-    if (!previous) setMonth(offsetMonth(date, 0))
+    if (!previous) {
+      setMonth(offsetMonth(date, 0))
+      setQuery('')
+      if (filter !== 'all' && filter !== kind) setFilter('all')
+    }
     closeModal()
     if (previous && previous.date.slice(0, 7) !== date.slice(0, 7)) {
       notify(`Операция перенесена: ${monthLabel(date)}`)
@@ -332,9 +337,23 @@ function App() {
     ? entriesInRange(actual, rangeFor(month, 'month')).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt)
     : [], [showMonth, actual, month])
   const latest = useMemo(() => monthEntries.slice(0, 5), [monthEntries])
-  const filtered = useMemo(() => filter === 'all' || view !== 'history'
-    ? monthEntries : monthEntries.filter(entry => entry.kind === filter), [view, monthEntries, filter])
-  const balance = useMemo(() => view === 'overview' ? totals(actual).balance : 0, [view, actual])
+  const filtered = useMemo(() => {
+    if (view !== 'history') return []
+    const term = query.trim().toLocaleLowerCase('ru')
+    const names = new Map(ledger?.categories.map(category => [category.id, category.name]))
+    return monthEntries.filter(entry => (filter === 'all' || entry.kind === filter) &&
+      (!term || `${names.get(entry.categoryId)} ${entry.note}`.toLocaleLowerCase('ru').includes(term)))
+  }, [view, monthEntries, filter, query, ledger])
+  const balance = useMemo(() => {
+    if (view !== 'overview') return 0
+    const end = offsetMonth(month, 1)
+    return totals(actual.filter(entry => entry.date < end)).balance
+  }, [view, actual, month])
+  function openHistory(kind: Kind | 'all') {
+    setQuery('')
+    setFilter(kind)
+    navigate('history')
+  }
   const selected = useMemo(() => view === 'stats' ? entriesInRange(actual, rangeFor(anchor, period)) : [],
     [view, actual, anchor, period])
   const editing = modal?.type === 'entry' || modal?.type === 'rule'
@@ -345,8 +364,10 @@ function App() {
   const themeLabel = ledger?.theme === 'light' ? 'Тёмная тема' : 'Светлая тема'
   const ThemeIcon = ledger?.theme === 'light' ? Moon : Sun
 
-  const monthPager = <Pager label={currentMonthLabel} previous={() => setMonth(offsetMonth(month, -1))}
+  const monthPager = <div className="month-picker"><Pager label={currentMonthLabel} previous={() => setMonth(offsetMonth(month, -1))}
     next={() => setMonth(offsetMonth(month, 1))} disablePrevious={month <= firstDay} disableNext={month >= currentMonth} />
+    {month !== currentMonth && <button className="icon-button jump-now" aria-label="Текущий месяц" title="Текущий месяц" onClick={() => setMonth(currentMonth)}><CalendarCheck /></button>}
+  </div>
 
   let content: ReactNode
   let dialogTitle = ''
@@ -356,28 +377,31 @@ function App() {
   if (ledger) {
     if (view === 'overview') {
       const monthTotals = totals(monthEntries)
+      const current = month === currentMonth
+      const endDate = current ? today : offsetDay(offsetMonth(month, 1), -1)
       content = <>
         <div className="toolbar"><div className="month-control">{monthPager}</div></div>
         <div className="dashboard-grid">
           <div className="summary-column">
             <section className="balance-card" aria-labelledby="balance-heading">
-              <div className="balance-art" aria-hidden="true"><i /><i /><i /><i /><i /></div>
+              <BalanceLine entries={monthEntries} endDate={endDate} />
               <div className="balance-content">
-                <div className="balance-caption"><span className="balance-icon"><Wallet size={18} /></span><h2 id="balance-heading">Текущий баланс</h2></div>
-                <strong className={`balance-amount ${money(balance).length > 14 ? 'long' : ''}`}>{money(balance)}</strong>
-                <span className="balance-note">На сегодня · RUB</span>
+                <div className="balance-caption"><span className="balance-icon"><Wallet size={18} /></span><h2 id="balance-heading">{current ? 'Баланс сегодня' : 'Баланс на ' + dateLabel(endDate)}</h2></div>
+                <strong className={`balance-amount ${money(balance).length > 11 ? 'long' : ''}`}>{money(balance)}</strong>
+                <span className="balance-note">За месяц <b>{monthTotals.balance > 0 ? '+' : ''}{money(monthTotals.balance)}</b></span>
               </div>
             </section>
             <div className="flow-grid">
-              <Flow kind="income" cents={monthTotals.income} />
-              <Flow kind="expense" cents={monthTotals.expense} />
+              <button className="flow-link" onClick={() => openHistory('income')}><Flow kind="income" cents={monthTotals.income} /></button>
+              <button className="flow-link" onClick={() => openHistory('expense')}><Flow kind="expense" cents={monthTotals.expense} /></button>
             </div>
           </div>
-          <SpendingChart entries={monthEntries} categories={ledger.categories} />
+          <SpendingSummary entries={monthEntries} categories={ledger.categories}
+            showStats={() => { setPeriod('month'); setAnchor(endDate); navigate('stats') }} />
         </div>
         <section className="panel history-panel" aria-labelledby="recent-heading">
           <div className="panel-heading"><h2 id="recent-heading">Последние операции</h2>
-            <a className="text-link" href="#history" onClick={() => setFilter('all')}>Все операции <ChevronRight size={16} /></a>
+            <button className="text-link" onClick={() => openHistory('all')}>Все ({monthEntries.length}) <ChevronRight size={16} /></button>
           </div>
           {latest.length ? <EntryList entries={latest} categories={ledger.categories} edit={edit} />
             : <Empty title="За этот месяц пока пусто" description="Добавьте доход или расход, чтобы начать учёт." />}
@@ -385,10 +409,19 @@ function App() {
       </>
     }
     if (view === 'history') {
+      const result = totals(filtered)
       content = <>
         <div className="toolbar history-toolbar">{monthPager}<Choice label="Фильтр операций" value={filter} choose={setFilter} items={filterChoices} /></div>
+        <div className="search-box">
+          <Search size={18} />
+          <input type="text" aria-label="Поиск по категории или заметке" placeholder="Категория или заметка" value={query} onChange={event => setQuery(event.target.value)} />
+          {query && <button className="icon-button" aria-label="Очистить поиск" onClick={() => setQuery('')}><X /></button>}
+        </div>
         <section className="panel history-panel full-history" aria-label="История операций">
+          <div className="result-line"><span>{filtered.length} {countLabels[operationCount.select(filtered.length)]}</span>
+            <strong>Итого {result.balance > 0 ? '+' : ''}{money(result.balance)}</strong></div>
           {filtered.length ? <EntryList entries={filtered} categories={ledger.categories} edit={edit} grouped />
+            : query.trim() ? <Empty title="Ничего не найдено" description="Проверьте запрос, фильтр и выбранный месяц." />
             : <Empty title="Операций пока нет" description="Добавьте операцию или выберите другой период." />}
         </section>
       </>
@@ -583,6 +616,7 @@ function App() {
           const latest = added.reduce((last, entry) => entry.date > last && entry.date <= today ? entry.date : last, '')
           if (latest) setMonth(offsetMonth(latest, 0))
           setFilter('all')
+          setQuery('')
           if (latest) navigate('history')
           notify(`Операций добавлено: ${added.length}`)
         }} />
@@ -623,7 +657,7 @@ function App() {
     return <a href={`#${destination}`} aria-current={active ? 'page' : undefined} className="mobile-link">{icon}<span>{text}</span></a>
   }
 
-  return <div className="app-shell">
+  return <div className="app-shell" data-view={view}>
     <aside className="sidebar">
       <Brand />
       <div className="brand-caption">Личные финансы</div>
@@ -638,7 +672,7 @@ function App() {
       </div>
     </aside>
     <main className="main">
-      <div className="mobile-brand"><Brand /></div>
+      <div className="mobile-brand"><Brand /><span>{todayFormatter.format(new Date())}</span></div>
       <header className="page-header">
         <div>
           <h1>{views[view].title}</h1>

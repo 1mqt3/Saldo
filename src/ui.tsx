@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import {
-  ArrowDownLeft, ArrowUpRight, Banknote, BookOpen, BriefcaseBusiness, CalendarDays, CarFront, Check, ChevronDown, ChevronLeft,
+  ArrowDownLeft, ArrowUpRight, Banknote, BookOpen, BriefcaseBusiness, CalendarDays, CarFront, Check, ChevronLeft,
   ChevronRight, Circle, Coffee, CreditCard, Gamepad2, Gift, GraduationCap, HeartPulse, House, KeyRound, PawPrint, Plane,
   Plus, ReceiptText, Shirt, ShoppingBag, ShoppingBasket, Smartphone, Trash2, Utensils, Wallet, X,
 } from 'lucide-react'
@@ -57,6 +57,39 @@ export function Flow({ kind, cents }: { kind: Kind; cents: number }) {
   </div>
 }
 
+export function BalanceLine({ entries, endDate }: { entries: Entry[]; endDate: string }) {
+  if (!entries.length) return null
+  const days = Array<number>(Number(endDate.slice(-2)) + 1).fill(0)
+  for (const entry of entries) days[Number(entry.date.slice(-2))] += entry.kind === 'income' ? entry.cents : -entry.cents
+  for (let i = 1; i < days.length; i++) days[i] += days[i - 1]
+  const low = Math.min(...days)
+  const span = Math.max(...days) - low
+  const points = days.map((value, index) => `${index * 360 / (days.length - 1)},${span ? 46 - (value - low) * 40 / span : 26}`).join(' ')
+  return <svg className="balance-line" viewBox="0 0 360 52" preserveAspectRatio="none" role="img" aria-label="Изменение баланса по дням месяца">
+    <polygon points={`0,52 ${points} 360,52`} fill="#ffffff1f" />
+    <polyline points={points} fill="none" stroke="#ffffffab" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+  </svg>
+}
+
+export function SpendingSummary({ entries, categories, showStats }: {
+  entries: Entry[]; categories: Category[]; showStats: () => void
+}) {
+  const data = categoryTotals(entries, categories)
+  const total = data.reduce((sum, item) => sum + item.cents, 0)
+  if (!total) return null
+  return <section className="panel spending-summary">
+    <div className="panel-heading"><h2>Куда уходят деньги</h2>
+      <button className="text-link" onClick={showStats}>Подробнее <ChevronRight size={16} /></button></div>
+    <div className="share-bar" aria-hidden="true">{data.map(item =>
+      <span key={item.id} style={{ background: item.color, flex: item.cents }} />)}</div>
+    {data.slice(0, data.length === 4 ? 4 : 3).map(item => <div key={item.id} className="share-row">
+      <span className="legend-dot" style={{ background: item.color }} />
+      <span>{item.name}</span><small>{Math.round(item.cents / total * 100)}%</small><strong>{money(item.cents)}</strong>
+    </div>)}
+    {data.length > 4 && <div className="share-rest">Ещё категорий: {data.length - 3}<strong>{money(data.slice(3).reduce((sum, item) => sum + item.cents, 0))}</strong></div>}
+  </section>
+}
+
 export function SpendingChart({ entries, categories }: { entries: Entry[]; categories: Category[] }) {
   const data = categoryTotals(entries, categories)
   const total = data.reduce((sum, item) => sum + item.cents, 0)
@@ -97,11 +130,16 @@ export const EntryList = memo(function EntryList({ entries, categories, edit, gr
   entries: Entry[]; categories: Category[]; edit: (entry: Entry) => void; grouped?: boolean
 }) {
   const categoryMap = new Map(categories.map(category => [category.id, category]))
+  const daily = new Map<string, number>()
+  if (grouped) for (const entry of entries) {
+    daily.set(entry.date, (daily.get(entry.date) ?? 0) + (entry.kind === 'income' ? entry.cents : -entry.cents))
+  }
   return <ul className="entry-list">{entries.map((entry, index) => {
     const category = categoryMap.get(entry.categoryId)!
     const showDate = grouped && (index === 0 || entries[index - 1].date !== entry.date)
     return <li key={entry.id}>
-      {showDate && <div className="entry-date">{entry.date === dateKey() ? 'Сегодня' : dateLabel(entry.date)}</div>}
+      {showDate && <div className="entry-date">{entry.date === dateKey() ? 'Сегодня' : dateLabel(entry.date)}
+        <span>{daily.get(entry.date)! > 0 ? '+' : ''}{money(daily.get(entry.date)!)}</span></div>}
       <button className="item-row" type="button" onClick={() => edit(entry)}>
         <CategoryBadge category={category} />
         <span className="item-text">
@@ -216,7 +254,11 @@ export function OperationEditor({ categories, initial, isRule, defaults, save, r
     {isRule && <label className="form-field">Повтор<select value={frequency} onChange={event => setFrequency(event.target.value as Frequency)}>
       {Object.entries(frequencies).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
     </select></label>}
-    {!details && <button type="button" className="details-toggle" onClick={() => setDetails(true)}><CalendarDays size={17} /> Дата и заметка <ChevronDown size={15} /></button>}
+    {!isRule && !initial && <div className="quick-date">
+      <button type="button" aria-pressed={date === dateKey()} onClick={() => setDate(dateKey())}>Сегодня</button>
+      <button type="button" aria-pressed={date === offsetDay(dateKey(), -1)} onClick={() => setDate(offsetDay(dateKey(), -1))}>Вчера</button>
+      <button type="button" aria-expanded={details} onClick={() => setDetails(true)}><CalendarDays size={16} /> Дата и заметка</button>
+    </div>}
     {details && <div className="detail-fields">
       <label className="form-field">{isRule ? 'Первый платёж' : 'Дата'}<input type="date" value={date} min="1900-01-01" max={isRule ? '9999-12-31' : dateKey()} required
         onChange={event => setDate(event.target.value)} /></label>
