@@ -139,10 +139,9 @@ export function money(cents: number) {
 }
 
 export function parseAmount(value: string): number | null {
-  const normalized = value.trim().replace(/[\s\u00a0\u202f]/g, '').replace(',', '.')
-  const match = /^(\d+)(?:\.(\d{0,2}))?$/.exec(normalized)
+  const match = /^(\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)(?:[.,](\d{0,2}))?$/.exec(value.trim())
   if (!match) return null
-  const cents = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'))
+  const cents = Number(match[1].replace(/\s/g, '')) * 100 + Number((match[2] ?? '').padEnd(2, '0'))
   return validCents(cents) ? cents : null
 }
 
@@ -208,6 +207,31 @@ export function periodLabel(anchor: string, period: Period) {
   return `${dateLabel(start)} — ${dateLabel(offsetDay(end, -1))}`
 }
 
+// Compare the opened form with the row read inside the write transaction.
+export function unchangedIndex<T extends Entry | Rule>(rows: T[], original: T): number {
+  const index = rows.findIndex(row => row.id === original.id)
+  if (index < 0) throw new Error('Запись уже удалена.')
+  const current = rows[index]
+  const fields = new Set([...Object.keys(current), ...Object.keys(original)] as (keyof T)[])
+  for (const field of fields) {
+    if (current[field] !== original[field]) throw new Error('Запись изменилась в другом окне. Откройте её заново.')
+  }
+  return index
+}
+
+export function actualEntries(entries: Entry[], today: string) {
+  return entries.filter(entry => entry.date <= today)
+}
+
+export function recentCategories(entries: Entry[]) {
+  const latest: Partial<Record<Kind, Entry>> = {}
+  for (const entry of entries) {
+    const previous = latest[entry.kind]
+    if (!previous || previous.createdAt < entry.createdAt) latest[entry.kind] = entry
+  }
+  return { income: latest.income?.categoryId, expense: latest.expense?.categoryId }
+}
+
 export function entriesInRange(entries: Entry[], range: [string, string]) {
   return entries.filter(entry => entry.date >= range[0] && entry.date < range[1])
 }
@@ -266,11 +290,12 @@ export function nextOccurrenceIndex(rule: Pick<Rule, 'start' | 'frequency'>, fro
 
 export function applyDueRules(ledger: Ledger, today: string): boolean {
   let changed = false
-  const known = new Set(ledger.entries.map(entry => entry.id))
+  let known: Set<string> | undefined
   for (const rule of ledger.rules) {
     if (!rule.active) continue
     for (let date = occurrence(rule, rule.nextIndex); validDate(date) && date <= today; date = occurrence(rule, rule.nextIndex)) {
       const id = `recurring:${rule.id}:${date}`
+      known ??= new Set(ledger.entries.map(entry => entry.id))
       if (!known.has(id)) {
         ledger.entries.push({
           id, date, ruleId: rule.id, kind: rule.kind, cents: rule.cents,

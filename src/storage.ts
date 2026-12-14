@@ -7,6 +7,7 @@ const stateKey = 'ledger'
 const databaseVersion = 2
 const backupStore = 'backups'
 const migrationKey = 'before-migration'
+const restoreKey = 'before-restore'
 let connection: Promise<IDBDatabase> | undefined
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -38,20 +39,35 @@ function openDatabase(): Promise<IDBDatabase> {
   return connection
 }
 
-export async function readMigrationBackup(): Promise<Ledger | null> {
+export const readMigrationBackup = () => readSnapshot(migrationKey)
+export const readRestoreBackup = () => readSnapshot(restoreKey)
+
+export async function hasRestoreBackup(): Promise<boolean> {
+  const database = await openDatabase()
+  return new Promise((resolve, reject) => {
+    const request = database.transaction(backupStore).objectStore(backupStore).count(restoreKey)
+    request.onsuccess = () => resolve(request.result > 0)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+async function readSnapshot(key: string): Promise<Ledger | null> {
   const database = await openDatabase()
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(backupStore, 'readonly')
-    const request = transaction.objectStore(backupStore).get(migrationKey)
+    const request = transaction.objectStore(backupStore).get(key)
     request.onsuccess = () => resolve((request.result as Ledger | undefined) ?? null)
     request.onerror = () => reject(request.error)
   })
 }
 
-export async function updateLedger(change?: (ledger: Ledger) => Ledger | void, today = dateKey()): Promise<Ledger> {
+export type LedgerChange = ((ledger: Ledger) => Ledger | void) | { restore: Ledger; expected: Ledger }
+
+export async function updateLedger(change?: LedgerChange, today = dateKey()): Promise<Ledger> {
   const database = await openDatabase()
   return new Promise((resolve, reject) => {
-    const transaction = database.transaction(storeName, 'readwrite')
+    const stores = typeof change === 'object' ? [storeName, backupStore] : [storeName]
+    const transaction = database.transaction(stores, 'readwrite')
     const store = transaction.objectStore(storeName)
     const request = store.get(stateKey)
     let ledger: Ledger
@@ -60,7 +76,14 @@ export async function updateLedger(change?: (ledger: Ledger) => Ledger | void, t
       try {
         const previous = request.result as Ledger | undefined
         ledger = previous ?? newLedger()
-        if (change) ledger = change(ledger) ?? ledger
+        if (typeof change === 'object') {
+          if (JSON.stringify(ledger) !== JSON.stringify(change.expected)) {
+            throw new Error('Журнал изменился. Откройте копию заново и проверьте данные.')
+          }
+          // A failed snapshot or ledger write rolls back both stores.
+          transaction.objectStore(backupStore).put(ledger, restoreKey)
+          ledger = structuredClone(change.restore)
+        } else if (change) ledger = change(ledger) ?? ledger
         const due = applyDueRules(ledger, today)
         if (!previous || change || due) store.put(ledger, stateKey)
       } catch (error) {

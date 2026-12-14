@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  applyDueRules, categoryTotals, createBackup, entriesInRange, newLedger, nextOccurrenceIndex,
+  actualEntries, recentCategories, unchangedIndex, applyDueRules, categoryTotals, createBackup, entriesInRange, newLedger, nextOccurrenceIndex,
   occurrence, parseAmount, rangeFor, readBackup, totals,
 } from '../src/model.ts'
 import type { Entry, Rule } from '../src/model.ts'
@@ -80,4 +80,37 @@ test('повреждённая копия и неподдерживаемые д
   assert.throws(() => readBackup(createBackup(ledger)), /Файл повреждён/)
   ledger.entries = [entry, entry]
   assert.throws(() => readBackup(createBackup(ledger)), /Файл повреждён/)
+})
+
+test('пробелы разрешены только между группами тысяч', () => {
+  assert.equal(parseAmount(' 999 999 999,99 '), 99_999_999_999)
+  assert.equal(parseAmount('12\u202f345.6'), 1234560)
+  for (const invalid of ['1 2', '1 2,3 4', '1,0 1', '1234 567', '2  000', '1\t000']) {
+    assert.equal(parseAmount(invalid), null)
+  }
+})
+
+test('будущие записи остаются в копии и попадают в итоги с даты операции', () => {
+  const ledger = newLedger()
+  ledger.entries = [entry, { ...entry, id: 'later', date: '2026-12-01', kind: 'income', categoryId: 'salary' }]
+  const restored = readBackup(createBackup(ledger))
+  const november = actualEntries(restored.entries, '2026-11-30')
+  assert.deepEqual(totals(entriesInRange(november, rangeFor(entry.date, 'year'))), totals([entry]))
+  assert.equal(totals(actualEntries(restored.entries, '2026-12-01')).balance, 0)
+  assert.equal(restored.entries.length, 2)
+})
+
+test('последняя категория выбирается отдельно для доходов и расходов без перестановки записей', () => {
+  const rows: Entry[] = [{ ...entry, createdAt: 200, categoryId: 'cafes' }, entry,
+    { ...entry, kind: 'income', categoryId: 'salary' }]
+  assert.deepEqual(recentCategories(rows), { expense: 'cafes', income: 'salary' })
+  assert.equal(rows[1], entry)
+})
+
+test('устаревшая форма не позволяет менять или удалять операцию и расписание', () => {
+  assert.equal(unchangedIndex([{ ...entry }], entry), 0)
+  assert.throws(() => unchangedIndex([], entry), /удалена/)
+  assert.throws(() => unchangedIndex([{ ...entry, cents: 1 }], entry), /изменилась/)
+  assert.throws(() => unchangedIndex([{ ...rule, active: false }], rule), /изменилась/)
+  assert.throws(() => unchangedIndex([{ ...rule, nextIndex: 1 }], rule), /изменилась/)
 })

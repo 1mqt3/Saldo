@@ -1,6 +1,6 @@
 import { App as NativeApp } from '@capacitor/app'
 import { createRoot } from 'react-dom/client'
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, ReactNode } from 'react'
 import {
   ArrowDownToLine, ArrowUpFromLine, ChartPie, ChevronRight, CircleHelp,
@@ -8,12 +8,12 @@ import {
   Settings2, Smartphone, Sun, Tags, Wallet,
 } from 'lucide-react'
 import {
-  appendMoneyManagerEntries, categoryReplacement, createBackup, dateKey, dateLabel, deleteCategory, entriesInRange, frequencies,
+  actualEntries, appendMoneyManagerEntries, categoryReplacement, createBackup, dateKey, dateLabel, deleteCategory, entriesInRange, frequencies,
   money, monthLabel, nextOccurrenceIndex, occurrence, offsetMonth, periodLabel, rangeFor,
-  readBackup, readImport, saveCategory, shiftPeriod, totals,
+  readBackup, readImport, recentCategories, saveCategory, shiftPeriod, totals, unchangedIndex,
 } from './model.ts'
 import type { Category, DataImport, Entry, Kind, Ledger, Period, Rule } from './model.ts'
-import { readMigrationBackup, updateLedger } from './storage.ts'
+import { hasRestoreBackup, readMigrationBackup, readRestoreBackup, updateLedger, type LedgerChange } from './storage.ts'
 import { checkAndroidUpdate, isAndroid, saldoAndroid, setAndroidBarStyle } from './android.ts'
 import type { AndroidInfo } from './android.ts'
 import type { AndroidRelease } from './android-release.ts'
@@ -34,7 +34,7 @@ type Modal =
   | { type: 'delete-category'; category: Category }
   | { type: 'delete-entry'; entry: Entry }
   | { type: 'delete-rule'; rule: Rule }
-  | { type: 'import'; data: DataImport }
+  | { type: 'import'; data: DataImport; expected: Ledger }
   | { type: 'android-update'; release: AndroidRelease }
   | { type: 'install' }
 
@@ -58,6 +58,11 @@ const operationCount = new Intl.PluralRules('ru')
 const countLabels = { zero: 'операций', one: 'операция', two: 'операции', few: 'операции', many: 'операций', other: 'операций' }
 const todayFormatter = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', weekday: 'long' })
 
+function futureNotice(entries: { date: string }[], today: string) {
+  const count = entries.filter(entry => entry.date > today).length
+  return count ? ` Будущих операций: ${count}. Они появятся в журнале и итогах в день операции.` : ''
+}
+
 function currentView(): View {
   const hash = window.location.hash.slice(1)
   return viewOrder.find(view => view === hash) ?? 'overview'
@@ -72,6 +77,7 @@ function Brand() {
 
 function App() {
   const [ledger, setLedger] = useState<Ledger | null>(null)
+  const [canUndoRestore, setCanUndoRestore] = useState(false)
   const [loadError, setLoadError] = useState(false)
   const [view, setView] = useState<View>(currentView)
   const [month, setMonth] = useState(() => offsetMonth(dateKey(), 0))
@@ -107,16 +113,36 @@ function App() {
       channel.current.onmessage = () => void refresh()
     }
     void refresh()
-    const interval = window.setInterval(sync, 30_000)
+    let day = dateKey()
+    const interval = window.setInterval(() => {
+      const now = dateKey()
+      if (now !== day || !channel.current) sync()
+      day = now
+    }, 30_000)
     document.addEventListener('visibilitychange', sync)
     window.addEventListener('hashchange', route)
     return () => {
       channel.current?.close()
+      channel.current = null
       document.removeEventListener('visibilitychange', sync)
       window.removeEventListener('hashchange', route)
       clearInterval(interval)
     }
   }, [])
+
+  useEffect(() => {
+    if (view !== 'settings' || !ledger) return
+    let active = true
+    void hasRestoreBackup().then(found => {
+      if (active) setCanUndoRestore(found)
+    }).catch(() => { if (active) setCanUndoRestore(false) })
+    return () => { active = false }
+  }, [view, ledger])
+
+  const hasData = Boolean(ledger?.entries.length || ledger?.rules.length)
+  useEffect(() => {
+    if (hasData) void navigator.storage?.persist?.().catch(() => {})
+  }, [hasData])
 
   const theme = ledger?.theme
   useEffect(() => {
@@ -148,14 +174,17 @@ function App() {
     return () => clearTimeout(timer)
   }, [toast])
 
-  async function commit(change: (current: Ledger) => Ledger | void) {
+  async function commit(change: LedgerChange) {
     try {
       setLedger(await updateLedger(change))
-      channel.current?.postMessage('changed')
     } catch (error) {
       if (error instanceof Error && error.name === 'Error') throw error
+      if (typeof change === 'object') {
+        throw new Error('Не удалось сохранить копию и восстановить данные. Журнал не изменён. Проверьте свободное место.')
+      }
       throw new Error('Не удалось сохранить данные на устройстве.')
     }
+    channel.current?.postMessage('changed')
   }
 
   async function saveEntry(draft: OperationDraft, previous?: Entry) {
@@ -166,14 +195,15 @@ function App() {
       if (!current.categories.some(category => category.id === categoryId && category.kind === kind)) throw new Error('Выберите доступную категорию.')
       if (!previous) current.entries.push(next)
       else {
-        const index = current.entries.findIndex(entry => entry.id === previous.id)
-        if (index === -1) throw new Error('Эта операция уже удалена.')
+        const index = unchangedIndex(current.entries, previous)
         current.entries[index] = next
       }
     })
     if (!previous) setMonth(offsetMonth(date, 0))
     closeModal()
-    notify(previous ? 'Операция обновлена' : 'Операция добавлена')
+    if (previous && previous.date.slice(0, 7) !== date.slice(0, 7)) {
+      notify(`Операция перенесена: ${monthLabel(date)}`)
+    } else notify(previous ? 'Операция обновлена' : 'Операция добавлена')
   }
 
   async function saveRule(draft: OperationDraft, previous?: Rule) {
@@ -182,8 +212,7 @@ function App() {
       if (!current.categories.some(category => category.id === categoryId && category.kind === kind)) throw new Error('Выберите доступную категорию.')
       const next = { id: previous?.id ?? crypto.randomUUID(), kind, cents, categoryId, note, start, frequency, active: true, nextIndex: 0 }
       if (!previous) { current.rules.push(next); return }
-      const index = current.rules.findIndex(rule => rule.id === previous.id)
-      if (index === -1) throw new Error('Этот платёж уже удалён.')
+      const index = unchangedIndex(current.rules, previous)
       const existing = current.rules[index]
       next.active = existing.active
       next.nextIndex = existing.start === start && existing.frequency === frequency
@@ -198,8 +227,7 @@ function App() {
   async function toggleRule(rule: Rule) {
     try {
       await commit(current => {
-        const existing = current.rules.find(item => item.id === rule.id)
-        if (!existing) throw new Error('Этот платёж уже удалён.')
+        const existing = current.rules[unchangedIndex(current.rules, rule)]
         existing.active = !rule.active
         if (existing.active) existing.nextIndex = Math.max(existing.nextIndex, nextOccurrenceIndex(existing, dateKey()))
       })
@@ -264,20 +292,28 @@ function App() {
     }
   }
 
+  async function undoRestore() {
+    try {
+      const backup = await readRestoreBackup()
+      if (!backup || !ledger) throw new Error()
+      setModal({ type: 'import', expected: ledger, data: { format: 'saldo', ledger: backup } })
+    } catch { notify('Не удалось открыть копию перед восстановлением.', true) }
+  }
+
   async function restoreBeforeUpdate() {
     try {
       const backup = androidInfo?.hasUpdateBackup
         ? readBackup((await saldoAndroid.readUpdateBackup()).json)
         : await readMigrationBackup()
-      if (backup) setModal({ type: 'import', data: { format: 'saldo', ledger: backup } })
+      if (backup && ledger) setModal({ type: 'import', expected: ledger, data: { format: 'saldo', ledger: backup } })
     } catch { notify('Не удалось прочитать копию перед обновлением.', true) }
   }
 
   async function importFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0]
     event.currentTarget.value = ''
-    if (!file) return
-    try { setModal({ type: 'import', data: await readImport(await file.text()) }) }
+    if (!file || !ledger) return
+    try { setModal({ type: 'import', expected: ledger, data: await readImport(await file.text()) }) }
     catch (error) { notify((error as Error).message, true) }
   }
 
@@ -289,6 +325,20 @@ function App() {
   function addEntry() { if (ledger) setModal({ type: 'entry' }) }
 
   const today = dateKey()
+  const edit = useCallback((entry: Entry) => setModal({ type: 'entry', entry }), [])
+  const actual = useMemo(() => actualEntries(ledger?.entries ?? [], today), [ledger, today])
+  const showMonth = view === 'overview' || view === 'history'
+  const monthEntries = useMemo(() => showMonth
+    ? entriesInRange(actual, rangeFor(month, 'month')).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt)
+    : [], [showMonth, actual, month])
+  const latest = useMemo(() => monthEntries.slice(0, 5), [monthEntries])
+  const filtered = useMemo(() => filter === 'all' || view !== 'history'
+    ? monthEntries : monthEntries.filter(entry => entry.kind === filter), [view, monthEntries, filter])
+  const balance = useMemo(() => view === 'overview' ? totals(actual).balance : 0, [view, actual])
+  const selected = useMemo(() => view === 'stats' ? entriesInRange(actual, rangeFor(anchor, period)) : [],
+    [view, actual, anchor, period])
+  const editing = modal?.type === 'entry' || modal?.type === 'rule'
+  const defaults = useMemo(() => editing ? recentCategories(actual) : {}, [editing, actual])
   const currentMonth = offsetMonth(today, 0)
   const currentMonthLabel = monthLabel(month)
   const isRecurring = view === 'recurring'
@@ -304,12 +354,8 @@ function App() {
   let dismissDialog = closeModal
 
   if (ledger) {
-    const monthEntries = entriesInRange(ledger.entries, rangeFor(month, 'month'))
-    const monthTotals = totals(monthEntries)
-    const edit = (entry: Entry) => setModal({ type: 'entry', entry })
-    const latest = [...monthEntries].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt).slice(0, 5)
     if (view === 'overview') {
-      const balance = totals(ledger.entries.filter(entry => entry.date <= today)).balance
+      const monthTotals = totals(monthEntries)
       content = <>
         <div className="toolbar"><div className="month-control">{monthPager}</div></div>
         <div className="dashboard-grid">
@@ -319,7 +365,7 @@ function App() {
               <div className="balance-content">
                 <div className="balance-caption"><span className="balance-icon"><Wallet size={18} /></span><h2 id="balance-heading">Текущий баланс</h2></div>
                 <strong className={`balance-amount ${money(balance).length > 14 ? 'long' : ''}`}>{money(balance)}</strong>
-                <span className="balance-note">Все операции · RUB</span>
+                <span className="balance-note">На сегодня · RUB</span>
               </div>
             </section>
             <div className="flow-grid">
@@ -339,7 +385,6 @@ function App() {
       </>
     }
     if (view === 'history') {
-      const filtered = monthEntries.filter(entry => filter === 'all' || entry.kind === filter)
       content = <>
         <div className="toolbar history-toolbar">{monthPager}<Choice label="Фильтр операций" value={filter} choose={setFilter} items={filterChoices} /></div>
         <section className="panel history-panel full-history" aria-label="История операций">
@@ -349,7 +394,6 @@ function App() {
       </>
     }
     if (view === 'stats') {
-      const selected = entriesInRange(ledger.entries, rangeFor(anchor, period))
       const tally = totals(selected)
       const currentRange = rangeFor(today, period)[0]
       content = <>
@@ -423,9 +467,11 @@ function App() {
         <div className="settings-column">
           <section className="panel settings-panel">
             <div className="panel-heading"><h2>Резервное копирование</h2></div>
-            <p className="section-description">Сохраните резервную копию или импортируйте файл JSON из «Сальдо» или MoneyManager.</p>
+            <p className="section-description">Данные хранятся на устройстве. Сохраняйте копию вне приложения на случай потери телефона или очистки хранилища.</p>
             <button className="settings-row" type="button" onClick={() => void exportFile()}><ArrowDownToLine /><span>Экспорт данных</span><ChevronRight /></button>
             <button className="settings-row" type="button" onClick={() => fileInput.current?.click()}><ArrowUpFromLine /><span>Импорт данных</span><ChevronRight /></button>
+            {canUndoRestore &&
+              <button className="settings-row" type="button" onClick={() => void undoRestore()}><ArrowUpFromLine /><span>Вернуть данные до восстановления</span><ChevronRight /></button>}
             {isAndroid && (androidInfo?.hasUpdateBackup || hasMigrationBackup) &&
               <button className="settings-row" type="button" onClick={() => void restoreBeforeUpdate()}><ArrowUpFromLine /><span>Копия перед обновлением</span><ChevronRight /></button>}
             <input hidden type="file" accept=".json,application/json" aria-label="Файл для импорта" ref={fileInput} onChange={event => void importFile(event)} />
@@ -443,11 +489,6 @@ function App() {
       </div>
     }
 
-    const defaults: Partial<Record<Kind, string>> = {}
-    for (const entry of [...ledger.entries].sort((a, b) => b.createdAt - a.createdAt)) {
-      defaults[entry.kind] ??= entry.categoryId
-      if (defaults.expense && defaults.income) break
-    }
     if (modal?.type === 'entry') {
       const { entry } = modal
       dialogTitle = entry ? 'Редактировать операцию' : 'Новая операция'
@@ -501,7 +542,7 @@ function App() {
       dismissDialog = () => setModal({ type: 'entry', entry })
       dialogBody = <Confirm description={`Операция на ${money(entry.cents)} за ${dateLabel(entry.date)} будет удалена из истории.`} label="Удалить"
         close={dismissDialog} confirm={async () => {
-          await commit(current => { current.entries = current.entries.filter(item => item.id !== entry.id) })
+          await commit(current => { current.entries.splice(unchangedIndex(current.entries, entry), 1) })
           closeModal()
           notify('Операция удалена')
         }} />
@@ -512,7 +553,7 @@ function App() {
       dismissDialog = () => setModal({ type: 'rule', rule })
       dialogBody = <Confirm description="Расписание будет удалено. Уже добавленные операции останутся в истории." label="Удалить"
         close={dismissDialog} confirm={async () => {
-          await commit(current => { current.rules = current.rules.filter(item => item.id !== rule.id) })
+          await commit(current => { current.rules.splice(unchangedIndex(current.rules, rule), 1) })
           closeModal()
           notify('Платёж удалён')
         }} />
@@ -520,18 +561,20 @@ function App() {
     if (modal?.type === 'import' && modal.data.format === 'saldo') {
       const backup = modal.data.ledger
       dialogTitle = 'Восстановить данные?'
-      dialogBody = <Confirm description={`Текущие данные будут заменены данными из файла. Операций в копии: ${backup.entries.length}.`} label="Восстановить"
+      dialogBody = <Confirm description={`Операций в журнале: ${modal.expected.entries.length}. В копии: ${backup.entries.length}. Копия заменит журнал. Текущий журнал сохранится для отмены вместо предыдущего снимка.${futureNotice(backup.entries, today)}`} label="Восстановить"
         close={closeModal} confirm={async () => {
-          await commit(() => backup)
+          await commit({ restore: backup, expected: modal.expected })
           closeModal()
           notify('Данные восстановлены')
         }} />
     }
     if (modal?.type === 'import' && modal.data.format === 'money-manager') {
       const { entries, hasPictures } = modal.data
+      const known = new Set(ledger.entries.map(entry => entry.id))
+      const incoming = entries.filter(entry => !known.has(entry.id))
       const pictures = hasPictures ? ' Фотографии из файла будут пропущены.' : ''
       dialogTitle = 'Импорт из MoneyManager'
-      dialogBody = <Confirm description={`Операций в файле: ${entries.length}. Импорт дополнит журнал. Уже импортированные записи будут пропущены.${pictures}`} label="Импортировать"
+      dialogBody = <Confirm description={`Добавится операций: ${incoming.length}. Будет пропущено совпадений: ${entries.length - incoming.length}. Изменённые записи, даже с другой заметкой, считаются новыми.${futureNotice(incoming, today)}${pictures}`} label="Импортировать"
         close={closeModal} destructive={false} confirm={async () => {
           let added: Entry[] = []
           await commit(current => { added = appendMoneyManagerEntries(current, entries) })
@@ -540,7 +583,7 @@ function App() {
           const latest = added.reduce((last, entry) => entry.date > last && entry.date <= today ? entry.date : last, '')
           if (latest) setMonth(offsetMonth(latest, 0))
           setFilter('all')
-          navigate('history')
+          if (latest) navigate('history')
           notify(`Операций добавлено: ${added.length}`)
         }} />
     }

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import {
   ArrowDownLeft, ArrowUpRight, Banknote, BookOpen, BriefcaseBusiness, CalendarDays, CarFront, Check, ChevronDown, ChevronLeft,
@@ -7,7 +7,7 @@ import {
 } from 'lucide-react'
 import {
   categoryIcons, categoryTotals, dateKey, dateLabel, formatAmount, frequencies, money,
-  palette, parseAmount,
+  nextOccurrenceIndex, offsetDay, palette, parseAmount,
 } from './model.ts'
 import type { Category, CategoryDetails, CategoryIcon, Entry, Frequency, Kind, Rule } from './model.ts'
 
@@ -93,14 +93,13 @@ export function Empty({ icon = <ReceiptText />, title, description }: { icon?: R
   </div>
 }
 
-export function EntryList({ entries, categories, edit, grouped = false }: {
+export const EntryList = memo(function EntryList({ entries, categories, edit, grouped = false }: {
   entries: Entry[]; categories: Category[]; edit: (entry: Entry) => void; grouped?: boolean
 }) {
-  const sorted = [...entries].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt)
   const categoryMap = new Map(categories.map(category => [category.id, category]))
-  return <ul className="entry-list">{sorted.map((entry, index) => {
+  return <ul className="entry-list">{entries.map((entry, index) => {
     const category = categoryMap.get(entry.categoryId)!
-    const showDate = grouped && (index === 0 || sorted[index - 1].date !== entry.date)
+    const showDate = grouped && (index === 0 || entries[index - 1].date !== entry.date)
     return <li key={entry.id}>
       {showDate && <div className="entry-date">{entry.date === dateKey() ? 'Сегодня' : dateLabel(entry.date)}</div>}
       <button className="item-row" type="button" onClick={() => edit(entry)}>
@@ -114,7 +113,7 @@ export function EntryList({ entries, categories, edit, grouped = false }: {
       </button>
     </li>
   })}</ul>
-}
+})
 
 export function Dialog({ title, close, children, busy = false }: { title: string; close: () => void; children: ReactNode; busy?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -158,6 +157,7 @@ export function OperationEditor({ categories, initial, isRule, defaults, save, r
   categories: Category[]; initial?: Entry | Rule; isRule?: boolean; defaults: Partial<Record<Kind, string>>
   save: (draft: OperationDraft) => Promise<void>; remove?: () => void
 }) {
+  const [review, setReview] = useState<{ draft: OperationDraft; count: number } | null>(null)
   const [kind, setKind] = useState<Kind>(initial?.kind ?? 'expense')
   const [amount, setAmount] = useState(initial ? formatAmount(initial.cents) : '')
   const [chosen, setChosen] = useState<Partial<Record<Kind, string>>>(initial ? { [initial.kind]: initial.categoryId } : {})
@@ -179,10 +179,23 @@ export function OperationEditor({ categories, initial, isRule, defaults, save, r
     if (!categoryId || !date) { setError('Укажите категорию и дату.'); return }
     setError('')
     setPending(true)
-    try { await save({ kind, cents, categoryId, note: note.trim(), date, frequency }) }
+    const draft = { kind, cents, categoryId, note: note.trim(), date, frequency }
+    if (isRule && !initial) {
+      const count = nextOccurrenceIndex({ start: date, frequency }, offsetDay(dateKey(), 1))
+      if (count > 1) {
+        setReview({ draft, count })
+        setPending(false)
+        return
+      }
+    }
+    try { await save(draft) }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Не удалось сохранить операцию.') }
     finally { setPending(false) }
   }
+
+  if (review) return <Confirm
+    description={`С начала расписания по сегодня будет добавлено операций: ${review.count}. Общая сумма: ${money(review.draft.cents * review.count)}.`}
+    label="Добавить" destructive={false} close={() => setReview(null)} confirm={() => save(review.draft)} />
 
   return <form className="dialog-form" onSubmit={submit}>
     <Choice label="Вид операции" items={kindChoices} value={kind} choose={setKind} />
