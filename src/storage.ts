@@ -95,3 +95,28 @@ export async function updateLedger(change?: LedgerChange, today = dateKey()): Pr
     transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Данные не сохранены.'))
   })
 }
+
+const dailyPrefix = 'daily:'
+export const readDailyBackup = (day: string) => readSnapshot(dailyPrefix + day)
+
+// Separate from ledger writes so an optional snapshot cannot prevent a save.
+export async function dailyBackups(ledger: Ledger, day = dateKey()): Promise<string[]> {
+  const database = await openDatabase()
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction(backupStore, 'readwrite')
+    const store = tx.objectStore(backupStore)
+    const keys = store.getAllKeys(IDBKeyRange.bound(dailyPrefix, dailyPrefix + '\uffff'))
+    let days: string[] = []
+    keys.onsuccess = () => {
+      days = keys.result.map(key => String(key).slice(dailyPrefix.length))
+      if ((ledger.entries.length || ledger.rules.length) && !days.includes(day)) {
+        store.add(ledger, dailyPrefix + day)
+        days.push(day)
+        days.sort()
+        while (days.length > 3) store.delete(dailyPrefix + days.shift())
+      }
+    }
+    tx.oncomplete = () => resolve(days.reverse())
+    tx.onabort = () => reject(tx.error)
+  })
+}

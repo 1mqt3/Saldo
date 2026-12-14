@@ -5,21 +5,21 @@ import type { ChangeEvent, ReactNode } from 'react'
 import {
   ArrowDownToLine, ArrowUpFromLine, ChartPie, ChevronRight, CircleHelp,
   Clock3, House, LayoutGrid, LockKeyhole, Moon, MoreHorizontal, Pencil, Plus, ReceiptText, RefreshCw, Repeat2,
-  Settings2, Smartphone, Sun, Tags, Wallet, Search, X, CalendarCheck,
+  Settings2, Smartphone, Sun, Tags, Wallet, Eye, EyeOff, Search, X, CalendarCheck,
 } from 'lucide-react'
 import {
   actualEntries, appendMoneyManagerEntries, categoryReplacement, createBackup, dateKey, dateLabel, deleteCategory, entriesInRange, frequencies,
-  money, monthLabel, nextOccurrenceIndex, occurrence, offsetDay, offsetMonth, periodLabel, rangeFor,
+  money as rubles, expenseComparison, dailyAverage, upcomingExpenses, monthLabel, nextOccurrenceIndex, occurrence, offsetDay, offsetMonth, periodLabel, rangeFor,
   readBackup, readImport, recentCategories, saveCategory, shiftPeriod, totals, unchangedIndex,
 } from './model.ts'
 import type { Category, DataImport, Entry, Kind, Ledger, Period, Rule } from './model.ts'
-import { hasRestoreBackup, readMigrationBackup, readRestoreBackup, updateLedger, type LedgerChange } from './storage.ts'
+import { dailyBackups, readDailyBackup, hasRestoreBackup, readMigrationBackup, readRestoreBackup, updateLedger, type LedgerChange } from './storage.ts'
 import { checkAndroidUpdate, isAndroid, saldoAndroid, setAndroidBarStyle } from './android.ts'
 import type { AndroidInfo } from './android.ts'
 import type { AndroidRelease } from './android-release.ts'
 import {
   CategoryBadge, CategoryEditor, CategorySettingsList, Choice, Confirm, Dialog, Empty, EntryList, Flow, OperationEditor,
-  Pager, SpendingChart, SpendingSummary, BalanceLine, useInstallPrompt,
+  MonthPicker, MoneyDisplay, Pager, SpendingChart, SpendingSummary, BalanceLine, useInstallPrompt,
 } from './ui.tsx'
 import type { OperationDraft } from './ui.tsx'
 import '@fontsource-variable/manrope/wght.css'
@@ -27,7 +27,9 @@ import './style.css'
 
 type View = 'overview' | 'history' | 'stats' | 'recurring' | 'settings'
 type Modal =
-  | { type: 'entry'; entry?: Entry }
+  | { type: 'entry'; entry?: Entry; copy?: Entry }
+  | { type: 'pick-month'; stats: boolean }
+  | { type: 'breakdown'; id: string }
   | { type: 'rule'; rule?: Rule }
   | { type: 'category'; category?: Category }
   | { type: 'manage-categories'; kind: Kind }
@@ -75,7 +77,34 @@ function Brand() {
   </a>
 }
 
+function setting(key: string) {
+  try { return localStorage.getItem(key) } catch { return null }
+}
+
+function remember(key: string, value: string) {
+  try { localStorage.setItem(key, value) } catch { /* Optional display preferences. */ }
+}
+
+const hiddenAmount = () => '••••'
+
+function Comparison({ data, money }: { data: NonNullable<ReturnType<typeof expenseComparison>>; money: typeof rubles }) {
+  const difference = data.current - data.before
+  const label = data.before
+    ? new Intl.NumberFormat('ru', { style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero' }).format(difference / data.before)
+    : difference ? '+' + money(difference) : 'Без изменений'
+  return <>
+    <div>Расходы к прошлому месяцу <strong>{money === hiddenAmount ? '••••' : label}</strong></div>
+    <small>{data.days ? `Первые ${data.days} дн. каждого месяца` : 'Полные месяцы'} · {monthLabel(data.previous)} — {money(data.before)}</small>
+  </>
+}
+
 function App() {
+  const [privateMode, setPrivateMode] = useState(() => setting('saldo-private') === 'true')
+  const money = privateMode ? hiddenAmount : rubles
+  const [snapshots, setSnapshots] = useState<string[]>([])
+  const [snapshotError, setSnapshotError] = useState(false)
+  const [exportDate, setExportDate] = useState(() => setting('saldo-export'))
+  const today = dateKey()
   const [ledger, setLedger] = useState<Ledger | null>(null)
   const [canUndoRestore, setCanUndoRestore] = useState(false)
   const [loadError, setLoadError] = useState(false)
@@ -86,7 +115,7 @@ function App() {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Kind | 'all'>('all')
   const [modal, setModal] = useState<Modal | null>(null)
-  const [toast, setToast] = useState<{ message: string; error: boolean } | null>(null)
+  const [toast, setToast] = useState<{ message: string; error: boolean; removed?: Entry } | null>(null)
   const [androidInfo, setAndroidInfo] = useState<AndroidInfo | null>(null)
   const [hasMigrationBackup, setHasMigrationBackup] = useState(false)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
@@ -145,6 +174,15 @@ function App() {
     if (hasData) void navigator.storage?.persist?.().catch(() => {})
   }, [hasData])
 
+  useEffect(() => {
+    if (!ledger) return
+    let active = true
+    void dailyBackups(ledger, today).then(days => {
+      if (active) { setSnapshots(days); setSnapshotError(false) }
+    }).catch(() => { if (active) setSnapshotError(true) })
+    return () => { active = false }
+  }, [ledger, today])
+
   const theme = ledger?.theme
   useEffect(() => {
     if (!theme) return
@@ -171,7 +209,7 @@ function App() {
 
   useEffect(() => {
     if (!toast) return
-    const timer = setTimeout(() => setToast(null), 4500)
+    const timer = setTimeout(() => setToast(null), toast.removed ? 8000 : 4500)
     return () => clearTimeout(timer)
   }, [toast])
 
@@ -245,6 +283,26 @@ function App() {
     catch (error) { notify((error as Error).message, true) }
   }
 
+  async function undoDelete(entry: Entry) {
+    setToast(null)
+    try {
+      await commit(current => {
+        if (current.entries.some(row => row.id === entry.id)) throw new Error('Операция уже в журнале.')
+        if (!current.categories.some(c => c.id === entry.categoryId && c.kind === entry.kind)) {
+          throw new Error('Категория удалена. Восстановить операцию не удалось.')
+        }
+        current.entries.push(entry)
+      })
+      notify('Операция восстановлена')
+    } catch (error) { notify((error as Error).message, true) }
+  }
+
+  function recordExport() {
+    const day = dateKey()
+    remember('saldo-export', day)
+    setExportDate(day)
+  }
+
   async function exportFile() {
     try {
       const snapshot = await updateLedger()
@@ -253,7 +311,7 @@ function App() {
       const name = `saldo-${dateKey()}.json`
       if (isAndroid) {
         const { saved } = await saldoAndroid.saveBackup({ json, name })
-        if (saved) notify('Резервная копия сохранена')
+        if (saved) { recordExport(); notify('Резервная копия сохранена') }
         return
       }
       const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }))
@@ -262,6 +320,7 @@ function App() {
       link.download = name
       document.body.append(link)
       link.click()
+      recordExport()
       link.remove()
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
       notify('Резервная копия подготовлена')
@@ -297,12 +356,12 @@ function App() {
     }
   }
 
-  async function undoRestore() {
+  async function undoRestore(day?: string) {
     try {
-      const backup = await readRestoreBackup()
+      const backup = day ? await readDailyBackup(day) : await readRestoreBackup()
       if (!backup || !ledger) throw new Error()
       setModal({ type: 'import', expected: ledger, data: { format: 'saldo', ledger: backup } })
-    } catch { notify('Не удалось открыть копию перед восстановлением.', true) }
+    } catch { notify('Не удалось открыть локальную копию.', true) }
   }
 
   async function restoreBeforeUpdate() {
@@ -329,7 +388,6 @@ function App() {
 
   function addEntry() { if (ledger) setModal({ type: 'entry' }) }
 
-  const today = dateKey()
   const edit = useCallback((entry: Entry) => setModal({ type: 'entry', entry }), [])
   const actual = useMemo(() => actualEntries(ledger?.entries ?? [], today), [ledger, today])
   const showMonth = view === 'overview' || view === 'history'
@@ -360,11 +418,15 @@ function App() {
   const defaults = useMemo(() => editing ? recentCategories(actual) : {}, [editing, actual])
   const currentMonth = offsetMonth(today, 0)
   const currentMonthLabel = monthLabel(month)
+  const upcoming = useMemo(() => view === 'overview' && month === currentMonth
+    ? upcomingExpenses(ledger?.rules ?? [], today) : [], [view, ledger, today, month, currentMonth])
+  const comparison = useMemo(() => view === 'stats' && period === 'month'
+    ? expenseComparison(actual, anchor, today) : null, [view, period, actual, anchor, today])
   const isRecurring = view === 'recurring'
   const themeLabel = ledger?.theme === 'light' ? 'Тёмная тема' : 'Светлая тема'
   const ThemeIcon = ledger?.theme === 'light' ? Moon : Sun
 
-  const monthPager = <div className="month-picker"><Pager label={currentMonthLabel} previous={() => setMonth(offsetMonth(month, -1))}
+  const monthPager = <div className="month-picker"><Pager pick={() => setModal({ type: 'pick-month', stats: false })} label={currentMonthLabel} previous={() => setMonth(offsetMonth(month, -1))}
     next={() => setMonth(offsetMonth(month, 1))} disablePrevious={month <= firstDay} disableNext={month >= currentMonth} />
     {month !== currentMonth && <button className="icon-button jump-now" aria-label="Текущий месяц" title="Текущий месяц" onClick={() => setMonth(currentMonth)}><CalendarCheck /></button>}
   </div>
@@ -384,7 +446,11 @@ function App() {
         <div className="dashboard-grid">
           <div className="summary-column">
             <section className="balance-card" aria-labelledby="balance-heading">
-              <BalanceLine entries={monthEntries} endDate={endDate} />
+              {!privateMode && <BalanceLine entries={monthEntries} endDate={endDate} />}
+              <button className="privacy icon-button" aria-label={privateMode ? 'Показать суммы' : 'Скрыть суммы'} onClick={() => {
+                remember('saldo-private', String(!privateMode))
+                setPrivateMode(!privateMode)
+              }}>{privateMode ? <EyeOff /> : <Eye />}</button>
               <div className="balance-content">
                 <div className="balance-caption"><span className="balance-icon"><Wallet size={18} /></span><h2 id="balance-heading">{current ? 'Баланс сегодня' : 'Баланс на ' + dateLabel(endDate)}</h2></div>
                 <strong className={`balance-amount ${money(balance).length > 11 ? 'long' : ''}`}>{money(balance)}</strong>
@@ -399,6 +465,13 @@ function App() {
           <SpendingSummary entries={monthEntries} categories={ledger.categories}
             showStats={() => { setPeriod('month'); setAnchor(endDate); navigate('stats') }} />
         </div>
+        {upcoming.length > 0 && <details className="panel upcoming">
+          <summary>Платежи до конца месяца · {upcoming.length} <strong>{money(upcoming.reduce((sum, item) => sum + item.rule.cents, 0))}</strong></summary>
+          <p className="section-description">Предстоящие расходы ещё не вычтены из баланса.</p>
+          {upcoming.map(({ rule, date }) => <button className="payment" key={rule.id + date} onClick={() => setModal({ type: 'rule', rule })}>
+            <span>{dateLabel(date)}</span><b>{rule.note || ledger.categories.find(c => c.id === rule.categoryId)?.name}</b>
+            <strong>{money(rule.cents)}</strong></button>)}
+        </details>}
         <section className="panel history-panel" aria-labelledby="recent-heading">
           <div className="panel-heading"><h2 id="recent-heading">Последние операции</h2>
             <button className="text-link" onClick={() => openHistory('all')}>Все ({monthEntries.length}) <ChevronRight size={16} /></button>
@@ -432,7 +505,7 @@ function App() {
       content = <>
         <div className="toolbar stats-toolbar">
           <Choice items={periodChoices} value={period} label="Период статистики" choose={setPeriod} />
-          <Pager label={periodLabel(anchor, period)} previous={() => setAnchor(shiftPeriod(anchor, period, -1))}
+          <Pager pick={period === 'month' ? () => setModal({ type: 'pick-month', stats: true }) : undefined} label={periodLabel(anchor, period)} previous={() => setAnchor(shiftPeriod(anchor, period, -1))}
             next={() => {
               const next = shiftPeriod(anchor, period, 1)
               setAnchor(next > today ? today : next)
@@ -444,9 +517,13 @@ function App() {
               <div className="panel-heading"><h2>Итог за период</h2></div>
               <strong>{money(tally.balance)}</strong><span>{selected.length} {countLabels[operationCount.select(selected.length)]}</span>
             </section>
+            {period !== 'day' && <section className="panel metrics">
+              <div>Расход в день <strong>{money(dailyAverage(tally.expense, anchor, period, today))}</strong></div>
+              {comparison && <Comparison data={comparison} money={money} />}
+            </section>}
             <div className="flow-grid"><Flow kind="income" cents={tally.income} /><Flow kind="expense" cents={tally.expense} /></div>
           </div>
-          <SpendingChart entries={selected} categories={ledger.categories} />
+          <SpendingChart entries={selected} categories={ledger.categories} drill={id => setModal({ type: 'breakdown', id })} />
         </div>
       </>
     }
@@ -503,6 +580,15 @@ function App() {
             <p className="section-description">Данные хранятся на устройстве. Сохраняйте копию вне приложения на случай потери телефона или очистки хранилища.</p>
             <button className="settings-row" type="button" onClick={() => void exportFile()}><ArrowDownToLine /><span>Экспорт данных</span><ChevronRight /></button>
             <button className="settings-row" type="button" onClick={() => fileInput.current?.click()}><ArrowUpFromLine /><span>Импорт данных</span><ChevronRight /></button>
+            {exportDate && <p className="section-description">{isAndroid ? 'Последний экспорт' : 'Скачивание запущено'} · {exportDate.split('-').reverse().join('.')}</p>}
+            {hasData && (!exportDate || exportDate < offsetDay(today, -30)) &&
+              <p className="backup-tip">Пора сохранить свежую копию вне телефона.</p>}
+            {snapshotError && <p className="form-error">Не удалось обновить локальные копии. Проверьте свободное место.</p>}
+            {snapshots.length > 0 && <details className="local-days"><summary>Дневные копии на устройстве</summary>
+              <p className="section-description">Первая версия журнала за каждый из трёх последних дней использования.</p>
+              {snapshots.map(day => <button key={day} className="settings-row" onClick={() => void undoRestore(day)}>
+                <span>{day.split('-').reverse().join('.')}</span><ChevronRight /></button>)}
+            </details>}
             {canUndoRestore &&
               <button className="settings-row" type="button" onClick={() => void undoRestore()}><ArrowUpFromLine /><span>Вернуть данные до восстановления</span><ChevronRight /></button>}
             {isAndroid && (androidInfo?.hasUpdateBackup || hasMigrationBackup) &&
@@ -522,10 +608,31 @@ function App() {
       </div>
     }
 
+    if (modal?.type === 'pick-month') {
+      dialogTitle = 'Выбрать месяц'
+      dialogBody = <MonthPicker value={modal.stats ? anchor : month} today={today} choose={value => {
+        if (modal.stats) setAnchor(value)
+        else setMonth(value)
+        closeModal()
+      }} />
+    }
+    if (modal?.type === 'breakdown') {
+      const rows = selected.filter(row => row.categoryId === modal.id)
+        .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt)
+      const categoryComparison = period === 'month'
+        ? expenseComparison(actual.filter(entry => entry.categoryId === modal.id), anchor, today) : null
+      dialogTitle = ledger.categories.find(c => c.id === modal.id)?.name ?? 'Расходы'
+      dialogBody = <div className="dialog-form">
+        <div className="result-line">{periodLabel(anchor, period)} <strong>{money(totals(rows).expense)}</strong></div>
+        {categoryComparison && <div className="metrics"><Comparison data={categoryComparison} money={money} /></div>}
+        <EntryList entries={rows} categories={ledger.categories} edit={edit} grouped />
+      </div>
+    }
     if (modal?.type === 'entry') {
-      const { entry } = modal
-      dialogTitle = entry ? 'Редактировать операцию' : 'Новая операция'
-      dialogBody = <OperationEditor initial={entry} categories={ledger.categories} defaults={defaults} save={draft => saveEntry(draft, entry)}
+      const { entry, copy } = modal
+      dialogTitle = entry ? 'Редактировать операцию' : copy ? 'Повторить операцию' : 'Новая операция'
+      dialogBody = <OperationEditor key={copy ? 'copy' : 'entry'} initial={entry ?? copy}
+        repeat={entry ? () => setModal({ type: 'entry', copy: { ...entry, date: dateKey() } }) : undefined} categories={ledger.categories} defaults={defaults} save={draft => saveEntry(draft, entry)}
         remove={entry ? () => setModal({ type: 'delete-entry', entry }) : undefined} />
     }
     if (modal?.type === 'rule') {
@@ -577,7 +684,7 @@ function App() {
         close={dismissDialog} confirm={async () => {
           await commit(current => { current.entries.splice(unchangedIndex(current.entries, entry), 1) })
           closeModal()
-          notify('Операция удалена')
+          setToast({ message: 'Операция удалена', error: false, removed: entry })
         }} />
     }
     if (modal?.type === 'delete-rule') {
@@ -657,7 +764,7 @@ function App() {
     return <a href={`#${destination}`} aria-current={active ? 'page' : undefined} className="mobile-link">{icon}<span>{text}</span></a>
   }
 
-  return <div className="app-shell" data-view={view}>
+  return <MoneyDisplay.Provider value={money}><div className="app-shell" data-view={view}>
     <aside className="sidebar">
       <Brand />
       <div className="brand-caption">Личные финансы</div>
@@ -696,8 +803,9 @@ function App() {
       {mobileLink('settings', 'Ещё', <MoreHorizontal size={23} />, view === 'settings' || isRecurring)}
     </nav>
     {modal && <Dialog title={dialogTitle} close={dismissDialog} busy={installingUpdate}>{dialogBody}</Dialog>}
-    {toast && <div className={`toast ${toast.error ? 'toast-error' : ''}`} role={toast.error ? 'alert' : 'status'}>{toast.message}</div>}
-  </div>
+    {toast && <div className={`toast ${toast.error ? 'toast-error' : ''}`} role={toast.error ? 'alert' : 'status'}>{toast.message}
+      {toast.removed && <button className="text-link" onClick={() => void undoDelete(toast.removed!)}>Отменить</button>}</div>}
+  </div></MoneyDisplay.Provider>
 }
 
 createRoot(document.getElementById('root')!).render(<App />)

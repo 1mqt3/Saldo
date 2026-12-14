@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, useContext, memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import {
   ArrowDownLeft, ArrowUpRight, Banknote, BookOpen, BriefcaseBusiness, CalendarDays, CarFront, Check, ChevronLeft,
@@ -6,10 +6,28 @@ import {
   Plus, ReceiptText, Shirt, ShoppingBag, ShoppingBasket, Smartphone, Trash2, Utensils, Wallet, X,
 } from 'lucide-react'
 import {
-  categoryIcons, categoryTotals, dateKey, dateLabel, formatAmount, frequencies, money,
-  nextOccurrenceIndex, offsetDay, palette, parseAmount,
+  categoryIcons, categoryTotals, dateKey, dateLabel, formatAmount, frequencies, money as rubles,
+  nextOccurrenceIndex, offsetDay, palette, calculateAmount, monthLabel,
 } from './model.ts'
 import type { Category, CategoryDetails, CategoryIcon, Entry, Frequency, Kind, Rule } from './model.ts'
+
+export const MoneyDisplay = createContext(rubles)
+
+export function MonthPicker({ value, today, choose }: { value: string; today: string; choose: (month: string) => void }) {
+  const maxYear = Number(today.slice(0, 4))
+  const [year, setYear] = useState(Number(value.slice(0, 4)))
+  return <div className="dialog-form">
+    <select className="year-select" aria-label="Год" value={year} onChange={event => setYear(Number(event.target.value))}>
+      {Array.from({ length: maxYear - 1899 }, (_, i) => <option key={i}>{maxYear - i}</option>)}
+    </select>
+    <div className="months">{Array.from({ length: 12 }, (_, i) => {
+      const key = `${year}-${String(i + 1).padStart(2, '0')}-01`
+      return <button key={key} disabled={key > today} aria-pressed={key.slice(0, 7) === value.slice(0, 7)}
+        onClick={() => choose(key)}>{monthLabel(key).split(' ')[0]}</button>
+    })}</div>
+    <button className="secondary" onClick={() => choose(today.slice(0, 7) + '-01')}>Текущий месяц</button>
+  </div>
+}
 
 const iconMap = {
   basket: ShoppingBasket, car: CarFront, coffee: Coffee, home: House, heart: HeartPulse,
@@ -30,12 +48,12 @@ export function CategoryBadge({ category }: { category: Category }) {
   </span>
 }
 
-export function Pager({ label, previous, next, disablePrevious, disableNext }: {
-  label: string; previous: () => void; next: () => void; disablePrevious?: boolean; disableNext?: boolean
+export function Pager({ pick, label, previous, next, disablePrevious, disableNext }: {
+  pick?: () => void; label: string; previous: () => void; next: () => void; disablePrevious?: boolean; disableNext?: boolean
 }) {
   return <div className="pager">
     <button className="icon-button" type="button" onClick={previous} disabled={disablePrevious} aria-label="Предыдущий период"><ChevronLeft /></button>
-    <span aria-live="polite">{label}</span>
+    <span aria-live="polite">{pick ? <button className="pick-month" onClick={pick}>{label} <CalendarDays size={15} /></button> : label}</span>
     <button className="icon-button" type="button" onClick={next} disabled={disableNext} aria-label="Следующий период"><ChevronRight /></button>
   </div>
 }
@@ -49,6 +67,7 @@ export function Choice<T extends string>({ items, value, choose, label }: {
 }
 
 export function Flow({ kind, cents }: { kind: Kind; cents: number }) {
+  const money = useContext(MoneyDisplay)
   const isIncome = kind === 'income'
   const Icon = isIncome ? ArrowDownLeft : ArrowUpRight
   return <div className={`flow ${kind}`}>
@@ -74,6 +93,7 @@ export function BalanceLine({ entries, endDate }: { entries: Entry[]; endDate: s
 export function SpendingSummary({ entries, categories, showStats }: {
   entries: Entry[]; categories: Category[]; showStats: () => void
 }) {
+  const money = useContext(MoneyDisplay)
   const data = categoryTotals(entries, categories)
   const total = data.reduce((sum, item) => sum + item.cents, 0)
   if (!total) return null
@@ -90,7 +110,8 @@ export function SpendingSummary({ entries, categories, showStats }: {
   </section>
 }
 
-export function SpendingChart({ entries, categories }: { entries: Entry[]; categories: Category[] }) {
+export function SpendingChart({ entries, categories, drill }: { entries: Entry[]; categories: Category[]; drill: (id: string) => void }) {
+  const money = useContext(MoneyDisplay)
   const data = categoryTotals(entries, categories)
   const total = data.reduce((sum, item) => sum + item.cents, 0)
   let start = 0
@@ -108,12 +129,12 @@ export function SpendingChart({ entries, categories }: { entries: Entry[]; categ
         <div className="donut-middle"><span>Всего расходов</span><strong>{money(total)}</strong></div>
       </div>
       {data.length > 0
-        ? <ul className="chart-legend">{data.map(item => <li key={item.id}>
+        ? <ul className="chart-legend">{data.map(item => <li key={item.id}><button onClick={() => drill(item.id)}>
             <span className="legend-dot" style={{ background: item.color }} />
             <span className="legend-name">{item.name}</span>
             <span className="legend-share">{Math.round(item.cents / total * 100)}%</span>
             <strong>{money(item.cents)}</strong>
-          </li>)}</ul>
+          </button></li>)}</ul>
         : <p className="chart-empty">Здесь появятся категории ваших расходов</p>}
     </div>
   </section>
@@ -129,6 +150,7 @@ export function Empty({ icon = <ReceiptText />, title, description }: { icon?: R
 export const EntryList = memo(function EntryList({ entries, categories, edit, grouped = false }: {
   entries: Entry[]; categories: Category[]; edit: (entry: Entry) => void; grouped?: boolean
 }) {
+  const money = useContext(MoneyDisplay)
   const categoryMap = new Map(categories.map(category => [category.id, category]))
   const daily = new Map<string, number>()
   if (grouped) for (const entry of entries) {
@@ -191,10 +213,11 @@ export interface OperationDraft {
   frequency: Frequency
 }
 
-export function OperationEditor({ categories, initial, isRule, defaults, save, remove }: {
-  categories: Category[]; initial?: Entry | Rule; isRule?: boolean; defaults: Partial<Record<Kind, string>>
+export function OperationEditor({ categories, initial, isRule, defaults, save, remove, repeat }: {
+  repeat?: () => void; categories: Category[]; initial?: Entry | Rule; isRule?: boolean; defaults: Partial<Record<Kind, string>>
   save: (draft: OperationDraft) => Promise<void>; remove?: () => void
 }) {
+  const money = useContext(MoneyDisplay)
   const [review, setReview] = useState<{ draft: OperationDraft; count: number } | null>(null)
   const [kind, setKind] = useState<Kind>(initial?.kind ?? 'expense')
   const [amount, setAmount] = useState(initial ? formatAmount(initial.cents) : '')
@@ -207,13 +230,17 @@ export function OperationEditor({ categories, initial, isRule, defaults, save, r
   const [error, setError] = useState('')
   const available = categories.filter(category => category.kind === kind)
   const categoryId = chosen[kind] || defaults[kind] || available[0]?.id
+  const [reveal, setReveal] = useState(false)
+  const masked = money !== rubles && !reveal
+  const amountRef = useRef<HTMLInputElement>(null)
+  const calculated = calculateAmount(amount)
   const amountId = 'operation-amount'
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (pending) return
-    const cents = parseAmount(amount)
-    if (!cents) { setError('Введите сумму от 0,01 ₽ до 999 999 999,99 ₽.'); return }
+    const cents = calculated
+    if (!cents) { setError('Проверьте выражение. Итог должен быть от 0,01 ₽ до 999 999 999,99 ₽.'); return }
     if (!categoryId || !date) { setError('Укажите категорию и дату.'); return }
     setError('')
     setPending(true)
@@ -239,10 +266,21 @@ export function OperationEditor({ categories, initial, isRule, defaults, save, r
     <Choice label="Вид операции" items={kindChoices} value={kind} choose={setKind} />
     <div className="amount-field">
       <label htmlFor={amountId}>Сумма</label>
-      <div><input id={amountId} inputMode="decimal" placeholder="0" value={amount} maxLength={20} required
+      <div><input ref={amountRef} autoComplete="off" className={masked ? 'masked-input' : ''} id={amountId} inputMode="decimal" placeholder="0" value={amount} maxLength={80} required
         onFocus={event => { if (initial) event.target.select() }}
         data-initial-focus={!initial ? '' : undefined}
-        onChange={event => { setAmount(event.target.value); setError('') }} /><span>₽</span></div>
+        onChange={event => { setAmount(event.target.value); setError('') }} />
+        {masked && <button type="button" className="text-link" onClick={() => setReveal(true)}>Показать</button>}
+        {['+', '−'].map(op => <button key={op} type="button" className="operator"
+          aria-label={op === '+' ? 'Прибавить' : 'Вычесть'} onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            if (amount.length < 80 && /\d$/.test(amount)) setAmount(amount + op)
+            const input = amountRef.current
+            input?.focus()
+            input?.setSelectionRange(input.value.length, input.value.length)
+          }}>{op}</button>)}
+      </div>
+      {/[+−-]/.test(amount) && calculated !== null && <output className="calc-result">= {masked ? '••••' : formatAmount(calculated) + ' ₽'}</output>}
     </div>
     <fieldset className="category-field"><legend>Категория</legend>
       <div className="category-options">{available.map(category => <label className="category-option" key={category.id}>
@@ -266,6 +304,7 @@ export function OperationEditor({ categories, initial, isRule, defaults, save, r
     </div>}
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="dialog-actions">
+      {repeat && <button type="button" className="text-link" disabled={pending} onClick={repeat}>Повторить</button>}
       {remove && <button type="button" className="icon-button delete-button" aria-label={isRule ? 'Удалить платёж' : 'Удалить операцию'} onClick={remove}><Trash2 size={20} /></button>}
       <button type="submit" className="primary form-submit" disabled={pending}>{pending ? 'Сохраняю…' : initial || isRule ? 'Сохранить' : 'Добавить операцию'}</button>
     </div>

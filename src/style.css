@@ -356,7 +356,7 @@ h1 { font-size: clamp(2.25rem, 4vw, 3.1rem); line-height: 1.1; letter-spacing: -
 .donut-middle strong { margin-top: 3px; max-width: 100%; font-size: 1.24rem; letter-spacing: -.045em; overflow-wrap: anywhere; }
 .chart-empty { color: var(--quiet); font-size: .84rem; font-weight: 650; text-align: center; }
 .chart-legend { display: grid; align-self: stretch; gap: 7px; max-height: 195px; overflow: auto; padding: 1px; }
-.chart-legend li { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto auto; align-items: center; gap: 8px; font-size: .83rem; }
+.chart-legend li button { width: 100%; min-height: 42px; text-align: left; padding: 3px; display: grid; grid-template-columns: 8px minmax(0, 1fr) auto auto; align-items: center; gap: 8px; font-size: .83rem; }
 .legend-dot { width: 8px; height: 8px; border-radius: 50%; }
 .legend-name { overflow-wrap: anywhere; }
 .legend-share { color: var(--quiet); margin-right: 4px; }
@@ -680,4 +680,40 @@ legend { margin: 0 0 6px; padding: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+.privacy.icon-button { position: absolute; top: 6px; right: 8px; z-index: 2; color: white; }
+.balance-caption { padding-right: 36px; }
+.privacy.icon-button:hover { background: #ffffff21; }
+.pick-month { min-height: 44px; width: 100%; padding: 0; font-weight: inherit; }
+.pick-month svg { margin-left: 3px; color: var(--accent-bright); }
+.year-select, .months button { min-height: 46px; background: var(--panel-raised); color: var(--text); border-radius: 10px; font-weight: 720; border: 0; }
+.year-select { padding: 0 14px; }
+.months { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.months button { font-size: .83rem; }
+.months button:disabled { opacity: .35; }
+.months button[aria-pressed=true] { color: var(--accent-bright); background: var(--selected); }
+.amount-field > div { gap: 4px; padding-right: 6px; }
+.amount-field .operator { background: var(--panel); color: var(--accent-bright); font-size: 1.4rem; width: 42px; height: 44px; flex-shrink: 0; border-radius: 10px; }
+.amount-field .masked-input { -webkit-text-security: disc; }
+.calc-result { display: block; padding-top: 6px; font-size: 1.1rem; color: var(--accent-bright); }
+.dialog-actions .text-link { padding-inline: 2px; }
+.dialog-actions .form-submit { min-width: 0; padding-inline: 8px; }
+.toast:has(button) { display: flex; align-items: center; gap: 12px; padding-block: 4px; }
+.metrics, .upcoming { padding: 14px 16px; }
+.metrics > div, .payment { display: flex; align-items: center; gap: 6px; justify-content: space-between; flex-wrap: wrap; font-size: .89rem; font-weight: 650; color: var(--muted); }
+.metrics strong, .payment strong { color: var(--text); }
+.metrics > div + div { margin-top: 10px; }
+.metrics small { display: block; margin-top: 5px; color: var(--quiet); font-size: .78rem; }
+.upcoming { margin-top: 12px; padding-block: 3px; }
+.upcoming summary, .local-days summary { cursor: pointer; font-size: .87rem; font-weight: 760; padding-block: 14px; }
+.upcoming summary strong { color: var(--expense); float: right; margin-left: 4px; }
+.upcoming summary::after { display: block; content: ''; clear: both; }
+.payment { width: 100%; padding: 8px 0; min-height: 46px; text-align: left; border-top: 1px solid var(--outline); }
+.payment b { flex: 1; min-width: 75px; overflow-wrap: anywhere; color: var(--text); }
+.chart-legend button:hover, .payment:hover { background: var(--panel-raised); }
+.legend-name { color: var(--accent-bright); font-weight: 730; }
+.backup-tip { color: var(--accent-bright); font-size: .86rem; font-weight: 650; }
+@media (max-width: 375px) {
+  .detail-fields { grid-template-columns: minmax(0, 1fr); }
 }

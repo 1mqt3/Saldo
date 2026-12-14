@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { newLedger } from '../src/model.ts'
-import { hasRestoreBackup, readRestoreBackup, updateLedger } from '../src/storage.ts'
+import { dailyBackups, readDailyBackup, hasRestoreBackup, readRestoreBackup, updateLedger } from '../src/storage.ts'
 
 test('IndexedDB сохраняет конкурентные изменения и откатывает сбой атомарно', async () => {
   await updateLedger(() => newLedger())
@@ -63,4 +63,17 @@ test('ошибка записи снимка или журнала откаты�
     assert.deepEqual(await updateLedger(), current)
     assert.deepEqual(await readRestoreBackup(), original)
   }
+})
+
+test('дневные снимки не перезаписываются, хранятся три дня использования', async () => {
+  const ledger = newLedger()
+  ledger.entries.push({ id: 'one', date: '2026-12-01', cents: 100, kind: 'expense', categoryId: 'food', note: '', createdAt: 1 })
+  await dailyBackups(ledger, '2026-12-01')
+  ledger.entries[0].cents = 200
+  await dailyBackups(ledger, '2026-12-01')
+  assert.equal((await readDailyBackup('2026-12-01'))?.entries[0].cents, 100)
+  await dailyBackups(ledger, '2026-12-02')
+  await dailyBackups(ledger, '2026-12-05')
+  assert.deepEqual(await dailyBackups(ledger, '2026-12-06'), ['2026-12-06','2026-12-05','2026-12-02'])
+  assert.equal(await readDailyBackup('2026-12-01'), null)
 })

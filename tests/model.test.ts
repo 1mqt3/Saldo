@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  actualEntries, recentCategories, unchangedIndex, applyDueRules, categoryTotals, createBackup, entriesInRange, newLedger, nextOccurrenceIndex,
+  calculateAmount, expenseComparison, dailyAverage, upcomingExpenses, actualEntries, recentCategories, unchangedIndex, applyDueRules, categoryTotals, createBackup, entriesInRange, newLedger, nextOccurrenceIndex,
   occurrence, parseAmount, rangeFor, readBackup, totals,
 } from '../src/model.ts'
 import type { Entry, Rule } from '../src/model.ts'
@@ -113,4 +113,29 @@ test('устаревшая форма не позволяет менять ил�
   assert.throws(() => unchangedIndex([{ ...entry, cents: 1 }], entry), /изменилась/)
   assert.throws(() => unchangedIndex([{ ...rule, active: false }], rule), /изменилась/)
   assert.throws(() => unchangedIndex([{ ...rule, nextIndex: 1 }], rule), /изменилась/)
+})
+
+test('выражение считается в целых копейках, импорт сохраняет строгую проверку', () => {
+  assert.equal(calculateAmount('250+130+75'), 45500)
+  assert.equal(calculateAmount('1 000,01−999,99+0.01'), 3)
+  assert.equal(parseAmount('1+2'), null)
+  for (const bad of ['1++2', '1+','-1+2', '1-1', '1-2','1.001+2', '999999999,99+0,01']) {
+    assert.equal(calculateAmount(bad), null)
+  }
+})
+
+test('сравнение расходов учитывает длину февраля и границы текущего месяца', () => {
+  const rows = ['2024-02-29','2024-03-29','2024-03-30'].map(date => ({ ...entry, date }))
+  assert.deepEqual(expenseComparison(rows, '2024-03-01', '2024-03-30'),
+    { before: 31050, current: 31050, days: 29, previous: '2024-02-01' })
+  assert.equal(expenseComparison(rows, '2024-03-01', '2024-04-01')?.current, 62100)
+  assert.equal(dailyAverage(2900, '2024-02-01', 'month', '2024-03-01'), 100)
+  assert.equal(dailyAverage(1000, '2024-03-01', 'month', '2024-03-03'), 333)
+})
+
+test('прогноз расходов не изменяет журнал и не включает доходы, паузу и сегодняшний платёж', () => {
+  const weekly: Rule = { ...rule, frequency: 'weekly', start: '2026-12-10' }
+  const plan = upcomingExpenses([weekly, { ...weekly, active: false }, { ...weekly, kind: 'income' }], '2026-12-10')
+  assert.deepEqual(plan.map(item => item.date), ['2026-12-17','2026-12-24','2026-12-31'])
+  assert.equal(weekly.nextIndex, 0)
 })

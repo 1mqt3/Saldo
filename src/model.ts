@@ -465,3 +465,50 @@ export function appendMoneyManagerEntries(ledger: Ledger, entries: MoneyManagerE
   }
   return added
 }
+
+// Arithmetic belongs only to the editor. Imported amounts remain strict.
+export function calculateAmount(input: string): number | null {
+  if (input.length > 80) return null
+  const parts = input.split(/([+−-])/)
+  let result = 0
+  for (let i = 0; i < parts.length; i += 2) {
+    const cents = parseAmount(parts[i])
+    if (cents === null) return null
+    result += i === 0 || parts[i - 1] === '+' ? cents : -cents
+  }
+  return validCents(result) ? result : null
+}
+
+export function upcomingExpenses(rules: Rule[], today: string) {
+  const end = offsetMonth(today, 1)
+  const payments: { rule: Rule; date: string }[] = []
+  for (const rule of rules) {
+    if (!rule.active || rule.kind !== 'expense') continue
+    let index = Math.max(rule.nextIndex, nextOccurrenceIndex(rule, offsetDay(today, 1)))
+    for (let date = occurrence(rule, index); validDate(date) && date < end; date = occurrence(rule, ++index)) {
+      payments.push({ rule, date })
+    }
+  }
+  return payments.sort((a, b) => a.date.localeCompare(b.date))
+}
+
+export function dailyAverage(expense: number, anchor: string, period: Period, today: string) {
+  const [start, end] = rangeFor(anchor, period)
+  const until = end > today ? offsetDay(today, 1) : end
+  // ISO dates parse at UTC midnight, so daylight saving cannot change the day count.
+  const days = (Date.parse(until) - Date.parse(start)) / 86400000
+  return days > 0 ? Math.round(expense / days) : 0
+}
+
+export function expenseComparison(entries: Entry[], anchor: string, today: string) {
+  const [start, end] = rangeFor(anchor, 'month')
+  if (start <= '1900-01-01') return null
+  const previous = offsetMonth(start, -1)
+  const partial = end > offsetDay(today, 1)
+  const days = Math.min(Number(today.slice(-2)), Number(offsetDay(start, -1).slice(-2)))
+  const currentEnd = partial ? offsetDay(start, days) : end
+  const previousEnd = partial ? offsetDay(previous, days) : start
+  const current = totals(entriesInRange(entries, [start, currentEnd])).expense
+  const before = totals(entriesInRange(entries, [previous, previousEnd])).expense
+  return { before, current, previous, days: partial ? days : null }
+}
