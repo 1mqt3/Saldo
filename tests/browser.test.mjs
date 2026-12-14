@@ -263,3 +263,28 @@ test('быстрый месяц, детализация, режим скрыти
   await page.click('.local-days button')
   assert.match(await page.innerText('.confirm-copy'), /В копии: 1/)
 })
+
+test('настройки на узком экране, смена темы, категории и расписание', async t => {
+  const page = await mobile(t, 'settings')
+  await page.locator('.theme-picker [aria-label="Светлая тема"]').click()
+  await page.waitForSelector('html[data-theme=light]')
+  await page.reload()
+  await page.waitForSelector('.theme-picker [aria-label="Светлая тема"][aria-pressed=true]')
+  for (const name of ['Категории расходов', 'Категории доходов']) {
+    await page.getByText(name, { exact: true }).click()
+    await page.locator('.settings-category').first().click()
+    await page.waitForSelector('input[maxlength="32"]')
+    await page.click('.close-button')
+    await page.click('.close-button')
+  }
+  await page.click('.new-category')
+  await page.fill('input[maxlength="32"]', 'Книги')
+  await page.click('.form-submit')
+  await page.waitForSelector('dialog', { state: 'detached' })
+  await page.getByText('Категории расходов', { exact: true }).click()
+  await page.getByText('Книги', { exact: true }).waitFor()
+  await page.click('.close-button')
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 320)
+  await page.locator('.preferences').getByText('Регулярные платежи', { exact: true }).click()
+  await page.waitForSelector('.add-rule')
+})

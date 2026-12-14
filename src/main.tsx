@@ -4,8 +4,8 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } fro
 import type { ChangeEvent, ReactNode } from 'react'
 import {
   ArrowDownToLine, ArrowUpFromLine, ChartPie, ChevronRight, CircleHelp,
-  Clock3, House, LayoutGrid, LockKeyhole, Moon, MoreHorizontal, Pencil, Plus, ReceiptText, RefreshCw, Repeat2,
-  Settings2, Smartphone, Sun, Tags, Wallet, Eye, EyeOff, Search, X, CalendarCheck,
+  Clock3, House, LayoutGrid, LockKeyhole, Moon, MoreHorizontal, History, Plus, ReceiptText, RefreshCw, Repeat2,
+  Settings2, Smartphone, Sun, ArrowUpRight, ArrowDownLeft, Wallet, Eye, EyeOff, Search, X, CalendarCheck,
 } from 'lucide-react'
 import {
   actualEntries, appendMoneyManagerEntries, categoryReplacement, createBackup, dateKey, dateLabel, deleteCategory, entriesInRange, frequencies,
@@ -278,8 +278,8 @@ function App() {
     } catch (error) { notify((error as Error).message, true) }
   }
 
-  async function changeTheme() {
-    try { await commit(current => { current.theme = current.theme === 'dark' ? 'light' : 'dark' }) }
+  async function changeTheme(theme?: Ledger['theme']) {
+    try { await commit(current => { current.theme = theme ?? (current.theme === 'dark' ? 'light' : 'dark') }) }
     catch (error) { notify((error as Error).message, true) }
   }
 
@@ -549,43 +549,50 @@ function App() {
       </section>
     }
     if (view === 'settings') {
-      const expenseCategories = ledger.categories.filter(category => category.kind === 'expense')
-      const incomeCategories = ledger.categories.filter(category => category.kind === 'income')
+      const activeRules = ledger.rules.filter(rule => rule.active).length
+      const remind = hasData && (!exportDate || exportDate < offsetDay(today, -30))
       content = <div className="settings-grid">
-        <section className="panel settings-panel mobile-preferences">
-          <div className="panel-heading"><h2>Приложение</h2></div>
-          <button type="button" className="settings-row" onClick={() => navigate('recurring')}><Repeat2 /><span>Регулярные платежи</span><ChevronRight /></button>
-          <button type="button" className="settings-row" onClick={() => void changeTheme()}><ThemeIcon /><span>{themeLabel}</span><ChevronRight /></button>
-        </section>
         <div className="settings-column">
-          <section className="panel settings-panel">
-            <div className="panel-heading"><h2><Tags size={19} /> Категории расходов</h2></div>
-            <CategorySettingsList categories={expenseCategories} />
-            <div className="category-actions">
-              <button type="button" className="secondary" onClick={() => setModal({ type: 'category' })}><Plus size={18} /> Создать категорию</button>
-              <button type="button" className="secondary" onClick={() => manageCategories('expense')} aria-label="Редактировать категории расходов"><Pencil size={17} /> Редактировать категории</button>
-            </div>
-          </section>
-          <section className="panel settings-panel">
-            <div className="panel-heading"><h2><Tags size={19} /> Категории доходов</h2></div>
-            <CategorySettingsList categories={incomeCategories} />
-            <div className="category-actions">
-              <button type="button" className="secondary" onClick={() => manageCategories('income')} aria-label="Редактировать категории доходов"><Pencil size={17} /> Редактировать категории</button>
+          <section aria-labelledby="accounting-title">
+            <h2 className="group-title" id="accounting-title">Учёт</h2>
+            <div className="panel preferences">
+              <button className="settings-row" onClick={() => navigate('recurring')}>
+                <Repeat2 className="tile" /><span>Регулярные платежи</span>
+                <small>{activeRules ? activeRules : ledger.rules.length ? 'Пауза' : 'Нет'}</small><ChevronRight />
+              </button>
+              {(['expense', 'income'] as const).map(kind => {
+                const categories = ledger.categories.filter(item => item.kind === kind)
+                const expense = kind === 'expense'
+                return <button key={kind} className="settings-row" onClick={() => manageCategories(kind)}>
+                  {expense ? <ArrowUpRight className="tile out" /> : <ArrowDownLeft className="tile in" />}
+                  <span>{expense ? 'Категории расходов' : 'Категории доходов'}</span>
+                  <span aria-hidden="true" className="category-preview">{categories.slice(0, 3).map(item =>
+                    <CategoryBadge key={item.id} category={item} />)}</span>
+                  <small>{categories.length}</small><ChevronRight />
+                </button>
+              })}
+              <button className="settings-row new-category" onClick={() => setModal({ type: 'category' })}>
+                <Plus className="tile" /><span>Создать категорию расходов</span>
+              </button>
             </div>
           </section>
         </div>
         <div className="settings-column">
-          <section className="panel settings-panel">
-            <div className="panel-heading"><h2>Резервное копирование</h2></div>
-            <p className="section-description">Данные хранятся на устройстве. Сохраняйте копию вне приложения на случай потери телефона или очистки хранилища.</p>
-            <button className="settings-row" type="button" onClick={() => void exportFile()}><ArrowDownToLine /><span>Экспорт данных</span><ChevronRight /></button>
-            <button className="settings-row" type="button" onClick={() => fileInput.current?.click()}><ArrowUpFromLine /><span>Импорт данных</span><ChevronRight /></button>
-            {exportDate && <p className="section-description">{isAndroid ? 'Последний экспорт' : 'Скачивание запущено'} · {exportDate.split('-').reverse().join('.')}</p>}
-            {hasData && (!exportDate || exportDate < offsetDay(today, -30)) &&
-              <p className="backup-tip">Пора сохранить свежую копию вне телефона.</p>}
+          <section aria-labelledby="backup-title">
+            <h2 className="group-title" id="backup-title">Резервные копии</h2>
+            <div className="panel preferences backups">
+            <div className="file-actions">
+              <button onClick={() => void exportFile()}><ArrowDownToLine />Экспорт данных</button>
+              <button onClick={() => fileInput.current?.click()}><ArrowUpFromLine />Импорт данных</button>
+            </div>
+            <div className="backup-info">
+              {exportDate && <p>{isAndroid ? 'Последний экспорт' : 'Скачивание запущено'} · {exportDate.split('-').reverse().join('.')}</p>}
+              {remind ? <p>Пора сохранить свежую копию вне телефона.</p>
+                : !exportDate && <p>Сохраните файл вне устройства на случай потери данных.</p>}
+            </div>
             {snapshotError && <p className="form-error">Не удалось обновить локальные копии. Проверьте свободное место.</p>}
-            {snapshots.length > 0 && <details className="local-days"><summary>Дневные копии на устройстве</summary>
-              <p className="section-description">Первая версия журнала за каждый из трёх последних дней использования.</p>
+            {snapshots.length > 0 && <details className="local-days"><summary className="settings-row"><History className="tile" /><span>Дневные копии</span><small>{snapshots.length}</small><ChevronRight /></summary>
+              <p className="section-description">На этом устройстве хранятся первые снимки журнала за три последних дня использования.</p>
               {snapshots.map(day => <button key={day} className="settings-row" onClick={() => void undoRestore(day)}>
                 <span>{day.split('-').reverse().join('.')}</span><ChevronRight /></button>)}
             </details>}
@@ -594,15 +601,17 @@ function App() {
             {isAndroid && (androidInfo?.hasUpdateBackup || hasMigrationBackup) &&
               <button className="settings-row" type="button" onClick={() => void restoreBeforeUpdate()}><ArrowUpFromLine /><span>Копия перед обновлением</span><ChevronRight /></button>}
             <input hidden type="file" accept=".json,application/json" aria-label="Файл для импорта" ref={fileInput} onChange={event => void importFile(event)} />
+            </div>
           </section>
-          {isAndroid && <section className="panel settings-panel">
-            <div className="panel-heading"><h2>Обновления</h2></div>
-            {androidInfo && <p className="section-description">Версия {androidInfo.version}</p>}
-            <button className="settings-row" type="button" onClick={() => void findUpdate()} disabled={checkingUpdate}><RefreshCw /><span>{checkingUpdate ? 'Проверяю…' : 'Проверить обновления'}</span><ChevronRight /></button>
-          </section>}
-          {!isAndroid && !installed && <section className="panel settings-panel">
-            <div className="panel-heading"><h2>На главном экране</h2></div>
-            <button type="button" className="settings-row" onClick={() => void installApp()}><Smartphone /><span>Установить приложение</span><ChevronRight /></button>
+          {(isAndroid || !installed) && <section aria-labelledby="app-title">
+            <h2 className="group-title" id="app-title">Приложение</h2>
+            <div className="panel preferences">
+            {isAndroid
+              ? <button className="settings-row" onClick={() => void findUpdate()} disabled={checkingUpdate}>
+                <RefreshCw className="tile" /><span>{checkingUpdate ? 'Проверяю…' : 'Проверить обновления'}</span>
+                {androidInfo && <small>v{androidInfo.version}</small>}<ChevronRight /></button>
+              : <button className="settings-row" onClick={() => void installApp()}><Smartphone className="tile" /><span>Установить приложение</span><ChevronRight /></button>}
+            </div>
           </section>}
         </div>
       </div>
@@ -644,7 +653,7 @@ function App() {
     if (modal?.type === 'manage-categories') {
       const { kind } = modal
       const editable = ledger.categories.filter(category => category.kind === kind)
-      dialogTitle = kind === 'expense' ? 'Редактировать категории расходов' : 'Редактировать категории доходов'
+      dialogTitle = kind === 'expense' ? 'Категории расходов' : 'Категории доходов'
       dialogBody = <div className="dialog-form">
         {editable.length > 0
           ? <CategorySettingsList categories={editable} edit={category => setModal({ type: 'category', category })} />
@@ -785,6 +794,13 @@ function App() {
           <h1>{views[view].title}</h1>
           {view === 'overview' && <p className="header-date">{todayFormatter.format(new Date())}</p>}
         </div>
+        {view === 'settings' && <div className="theme-picker" role="group" aria-label="Тема оформления">
+          {(['light', 'dark'] as const).map(option => <button key={option} disabled={!ledger}
+            aria-label={option === 'light' ? 'Светлая тема' : 'Тёмная тема'} aria-pressed={ledger?.theme === option}
+            onClick={() => { if (ledger?.theme !== option) void changeTheme(option) }}>
+            {option === 'light' ? <Sun size={19} /> : <Moon size={19} />}
+          </button>)}
+        </div>}
         {!isRecurring && <button className="primary desktop-add" type="button" onClick={addEntry} disabled={!ledger}><Plus size={21} /> Добавить</button>}
         {isRecurring && <a className="secondary mobile-back" href="#settings">Настройки</a>}
       </header>
