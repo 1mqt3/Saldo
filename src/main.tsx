@@ -5,10 +5,10 @@ import type { ChangeEvent, ReactNode } from 'react'
 import {
   ArrowDownToLine, ArrowUpFromLine, ChartPie, ChevronRight, CircleHelp,
   Clock3, House, LayoutGrid, LockKeyhole, Moon, MoreHorizontal, History, Plus, ReceiptText, RefreshCw, Repeat2,
-  Settings2, Smartphone, Sun, ArrowUpRight, ArrowDownLeft, Wallet, Eye, EyeOff, Search, X, CalendarCheck,
+  Settings2, Smartphone, Sun, ArrowUpRight, ArrowDownLeft, Wallet, Eye, EyeOff, Search, X, CalendarCheck, Trash2,
 } from 'lucide-react'
 import {
-  actualEntries, appendMoneyManagerEntries, categoryReplacement, createBackup, dateKey, dateLabel, deleteCategory, entriesInRange, frequencies,
+  awaitingPayment, finished, resolvePayment, actualEntries, appendMoneyManagerEntries, categoryReplacement, createBackup, dateKey, dateLabel, deleteCategory, entriesInRange, frequencies,
   money as rubles, expenseComparison, dailyAverage, upcomingExpenses, monthLabel, nextOccurrenceIndex, occurrence, offsetDay, offsetMonth, periodLabel, rangeFor,
   readBackup, readImport, recentCategories, saveCategory, shiftPeriod, totals, unchangedIndex,
 } from './model.ts'
@@ -19,18 +19,20 @@ import type { AndroidInfo } from './android.ts'
 import type { AndroidRelease } from './android-release.ts'
 import {
   CategoryBadge, CategoryEditor, CategorySettingsList, Choice, Confirm, Dialog, Empty, EntryList, Flow, OperationEditor,
-  MonthPicker, MoneyDisplay, Pager, SpendingChart, SpendingSummary, BalanceLine, useInstallPrompt,
+  PaymentDecision, MonthPicker, MoneyDisplay, Pager, SpendingChart, SpendingSummary, BalanceLine, useInstallPrompt,
 } from './ui.tsx'
 import type { OperationDraft } from './ui.tsx'
 import '@fontsource-variable/manrope/wght.css'
 import './style.css'
+import { enableReminders, listenToReminders, syncReminders } from './reminders.ts'
 
 type View = 'overview' | 'history' | 'stats' | 'recurring' | 'settings'
 type Modal =
   | { type: 'entry'; entry?: Entry; copy?: Entry }
   | { type: 'pick-month'; stats: boolean }
   | { type: 'breakdown'; id: string }
-  | { type: 'rule'; rule?: Rule }
+  | { type: 'rule'; rule?: Rule; once?: boolean }
+  | { type: 'decision'; rule: Rule }
   | { type: 'category'; category?: Category; fromList?: Kind }
   | { type: 'manage-categories'; kind: Kind }
   | { type: 'delete-category'; category: Category }
@@ -44,7 +46,7 @@ const views = {
   overview: { title: 'Обзор', icon: LayoutGrid },
   history: { title: 'Операции', icon: ReceiptText },
   stats: { title: 'Статистика', icon: ChartPie },
-  recurring: { title: 'Регулярные платежи', icon: Repeat2 },
+  recurring: { title: 'Платежи', icon: Repeat2 },
   settings: { title: 'Настройки', icon: Settings2 },
 }
 const viewOrder: View[] = ['overview', 'history', 'stats', 'recurring', 'settings']
@@ -116,6 +118,28 @@ function App() {
   const [filter, setFilter] = useState<Kind | 'all'>('all')
   const [modal, setModal] = useState<Modal | null>(null)
   const [toast, setToast] = useState<{ message: string; error: boolean; removed?: Entry } | null>(null)
+  const [reminders, setReminders] = useState(() => setting('saldo-reminders') === 'true')
+  const [reminderError, setReminderError] = useState(false)
+  useEffect(() => {
+    if (!isAndroid || !ledger) return
+    let active = true
+    void syncReminders(ledger.rules, reminders).then(() => {
+      if (active) setReminderError(false)
+    }).catch(() => { if (active) setReminderError(true) })
+    return () => { active = false }
+  }, [ledger, reminders])
+  useEffect(() => {
+    if (!isAndroid) return
+    const listener = listenToReminders(() => navigate('recurring')).catch(() => null)
+    return () => { void listener.then(handle => handle?.remove()) }
+  }, [])
+  async function changeReminders() {
+    try {
+      if (!reminders && !await enableReminders()) throw new Error()
+      remember('saldo-reminders', String(!reminders))
+      setReminders(!reminders)
+    } catch { notify('Разрешите уведомления для «Сальдо» в настройках Android.', true) }
+  }
   const [androidInfo, setAndroidInfo] = useState<AndroidInfo | null>(null)
   const [hasMigrationBackup, setHasMigrationBackup] = useState(false)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
@@ -261,18 +285,28 @@ function App() {
     const { kind, cents, categoryId, note, date: start, frequency } = draft
     await commit(current => {
       if (!current.categories.some(category => category.id === categoryId && category.kind === kind)) throw new Error('Выберите доступную категорию.')
-      const next = { id: previous?.id ?? crypto.randomUUID(), kind, cents, categoryId, note, start, frequency, active: true, nextIndex: 0 }
+      const next: Rule = { id: previous?.id ?? crypto.randomUUID(), kind, cents, categoryId, note, start, frequency, active: true, nextIndex: 0 }
+      if (draft.mode !== 'auto') next.manual = true
+      if (draft.mode === 'subscription') next.subscription = true
+      if (draft.limit !== undefined) {
+        next.limit = draft.limit
+        next.completed = previous?.completed ?? 0
+        if (next.completed > next.limit) throw new Error('Уже записано больше платежей.')
+      }
       if (!previous) { current.rules.push(next); return }
       const index = unchangedIndex(current.rules, previous)
       const existing = current.rules[index]
+      if (awaitingPayment(existing, dateKey()) && !next.manual) {
+        throw new Error('Сначала подтвердите или пропустите ожидающий платёж.')
+      }
       next.active = existing.active
       next.nextIndex = existing.start === start && existing.frequency === frequency
         ? existing.nextIndex
-        : nextOccurrenceIndex(next, dateKey())
+        : frequency === 'once' ? 0 : nextOccurrenceIndex(next, dateKey())
       current.rules[index] = next
     })
     closeModal()
-    notify(previous ? 'Платёж обновлён' : 'Регулярный платёж создан')
+    notify(previous ? 'Платёж обновлён' : frequency === 'once' ? 'Разовый платёж создан' : 'Регулярный платёж создан')
   }
 
   async function toggleRule(rule: Rule) {
@@ -280,7 +314,7 @@ function App() {
       await commit(current => {
         const existing = current.rules[unchangedIndex(current.rules, rule)]
         existing.active = !rule.active
-        if (existing.active) existing.nextIndex = Math.max(existing.nextIndex, nextOccurrenceIndex(existing, dateKey()))
+        if (existing.active && existing.frequency !== 'once') existing.nextIndex = Math.max(existing.nextIndex, nextOccurrenceIndex(existing, dateKey()))
       })
       notify(rule.active ? 'Платёж приостановлен' : 'Платёж возобновлён')
     } catch (error) { notify((error as Error).message, true) }
@@ -430,6 +464,7 @@ function App() {
     ? upcomingExpenses(ledger?.rules ?? [], today) : [], [view, ledger, today, month, currentMonth])
   const comparison = useMemo(() => view === 'stats' && period === 'month'
     ? expenseComparison(actual, anchor, today) : null, [view, period, actual, anchor, today])
+  const waiting = (ledger?.rules ?? []).filter(rule => awaitingPayment(rule, today))
   const isRecurring = view === 'recurring'
   const themeLabel = ledger?.theme === 'light' ? 'Тёмная тема' : 'Светлая тема'
   const ThemeIcon = ledger?.theme === 'light' ? Moon : Sun
@@ -445,6 +480,9 @@ function App() {
   let dismissDialog = closeModal
 
   if (ledger) {
+    const ruleName = (rule: Rule) => rule.note || ledger.categories.find(c => c.id === rule.categoryId)?.name || 'Платёж'
+    const question = (rule: Rule) => rule.subscription ? 'Продлеваем подписку?' : rule.kind === 'income' ? 'Доход получен?' : 'Платёж состоялся?'
+    const first = waiting[0]
     if (view === 'overview') {
       const monthTotals = totals(monthEntries)
       const current = month === currentMonth
@@ -473,6 +511,10 @@ function App() {
           <SpendingSummary entries={monthEntries} categories={ledger.categories}
             showStats={() => { setPeriod('month'); setAnchor(endDate); navigate('stats') }} />
         </div>
+        {first && <button className="panel due-banner" onClick={() => setModal({ type: 'decision', rule: first })}>
+          <Clock3 size={21} /><span><b>{question(first)}</b>
+          <small>{ruleName(first)} · {dateLabel(occurrence(first, first.nextIndex))} · {money(first.cents)}{waiting.length > 1 ? ` · ещё ${waiting.length - 1}` : ''}</small></span><ChevronRight size={18} />
+        </button>}
         {upcoming.length > 0 && <details className="panel upcoming">
           <summary>Платежи до конца месяца · {upcoming.length} <strong>{money(upcoming.reduce((sum, item) => sum + item.rule.cents, 0))}</strong></summary>
           <p className="section-description">Предстоящие расходы ещё не вычтены из баланса.</p>
@@ -536,28 +578,51 @@ function App() {
       </>
     }
     if (isRecurring) {
-      content = <section className="panel settings-panel" aria-label="Список регулярных платежей">
-        <div className="panel-heading"><h2>Расписание</h2><button className="secondary compact add-rule" onClick={() => setModal({ type: 'rule' })}><Plus size={17} /> Новый платёж</button></div>
-        <p className="section-description">Операции добавляются по расписанию при открытии приложения, в том числе без интернета.</p>
-        {ledger.rules.length ? <ul className="rule-list">{ledger.rules.map(rule => {
-          const category = ledger.categories.find(item => item.id === rule.categoryId)!
-          const next = occurrence(rule, rule.nextIndex)
-          return <li className="rule-row" key={rule.id}>
-            <button type="button" className="item-row" onClick={() => setModal({ type: 'rule', rule })}>
+      const plans = ledger.rules.filter(rule => !finished(rule)).sort((a, b) =>
+        Number(b.active) - Number(a.active) || occurrence(a, a.nextIndex).localeCompare(occurrence(b, b.nextIndex)))
+      const past = ledger.rules.filter(finished)
+      function planRow(rule: Rule) {
+        const category = ledger!.categories.find(item => item.id === rule.categoryId)!
+        const next = occurrence(rule, rule.nextIndex)
+        const done = finished(rule)
+        const waitingNow = awaitingPayment(rule, today)
+        const title = ruleName(rule)
+        return <li className="plan-row" key={rule.id}>
+          <div className="rule-row">
+            <button type="button" className="item-row" aria-label={done ? `Удалить завершённый платёж: ${title}` : undefined} onClick={() => done ? setModal({ type: 'delete-rule', rule }) : setModal({ type: 'rule', rule })}>
               <CategoryBadge category={category} />
-              <span className="item-text"><strong>{rule.note || category.name}</strong>
-                <span>{frequencies[rule.frequency]} · {rule.active ? `следующий ${dateLabel(next)}` : 'на паузе'}</span>
+              <span className="item-text"><strong>{title}</strong>
+                <span>{done ? 'Завершено' : !rule.active ? 'На паузе' : `${dateLabel(next)} · ${rule.subscription ? 'Подписка' : rule.manual ? 'Подтверждение' : 'Авто'}`}</span>
               </span>
               <strong className={`entry-amount ${rule.kind}`}>{rule.kind === 'income' ? '+' : '−'}{money(rule.cents)}</strong>
-              <ChevronRight className="row-chevron" size={16} />
+              {done ? <Trash2 size={16} /> : <ChevronRight className="row-chevron" size={16} />}
             </button>
-            <button type="button" className="switch" role="switch" aria-label={`Активный платёж: ${rule.note || category.name}`} aria-checked={rule.active} onClick={() => void toggleRule(rule)}><span /></button>
-          </li>
-        })}</ul> : <Empty icon={<Clock3 />} title="Список платежей пуст" description="Добавьте подписку, оплату аренды или другое регулярное списание." />}
+            {!done && <button type="button" className="switch" role="switch" aria-label={`Активный платёж: ${title}`} aria-checked={rule.active} onClick={() => void toggleRule(rule)}><span /></button>}
+          </div>
+          {!done && <div className="plan-progress"><span>{frequencies[rule.frequency]}</span>
+            {rule.limit && rule.limit > 1 && <><progress max={rule.limit} value={rule.completed ?? 0} /><span>{rule.completed ?? 0} из {rule.limit}</span></>}
+          </div>}
+          {waitingNow && <button className="answer-plan" onClick={() => setModal({ type: 'decision', rule })}>{question(rule)} <ChevronRight size={16}/></button>}
+        </li>
+      }
+      content = <section className="panel settings-panel schedules" aria-label="Список регулярных платежей">
+        <div className="plan-actions">
+          <button className="primary add-rule" onClick={() => setModal({ type: 'rule' })}><Plus size={17} /> Новый платёж</button>
+          <button className="secondary add-once" onClick={() => setModal({ type: 'rule', once: true })}>Один раз</button>
+        </div>
+        <p className="section-description">Автозапись ведёт учёт по датам. Деньги со счёта не списываются.</p>
+        {isAndroid && <button className="settings-row reminder-setting" role="switch" aria-checked={reminders} onClick={() => void changeReminders()}>
+          <span>Напоминать о подтверждении<small>Около 09:00 · без сумм и имён</small></span>
+          <span className="switch" aria-checked={reminders}><span /></span>
+        </button>}
+        {reminderError && <p className="form-error">Проверьте разрешение на уведомления в Android.</p>}
+        {plans.length ? <ul className="rule-list">{plans.map(planRow)}</ul>
+          : <Empty icon={<Clock3 />} title="Нет предстоящих платежей" description="Добавьте кредит, подписку или разовый возврат долга." />}
+        {past.length > 0 && <details className="completed-plans"><summary>Завершённые · {past.length}</summary><ul className="rule-list">{past.map(planRow)}</ul></details>}
       </section>
     }
     if (view === 'settings') {
-      const activeRules = ledger.rules.filter(rule => rule.active).length
+      const activeRules = ledger.rules.filter(rule => rule.active && !finished(rule)).length
       const remind = hasData && (!exportDate || exportDate < offsetDay(today, -30))
       content = <div className="settings-grid">
         <div className="settings-column">
@@ -566,7 +631,7 @@ function App() {
             <div className="panel preferences">
               <button className="settings-row" onClick={() => navigate('recurring')}>
                 <Repeat2 className="tile" /><span>Регулярные платежи</span>
-                <small>{activeRules ? activeRules : ledger.rules.length ? 'Пауза' : 'Нет'}</small><ChevronRight />
+                <small>{activeRules ? activeRules : ledger.rules.some(rule => !finished(rule)) ? 'Пауза' : 'Нет'}</small><ChevronRight />
               </button>
               {(['expense', 'income'] as const).map(kind => {
                 const categories = ledger.categories.filter(item => item.kind === kind)
@@ -652,10 +717,28 @@ function App() {
         repeat={entry ? () => setModal({ type: 'entry', copy: { ...entry, date: dateKey() } }) : undefined} categories={ledger.categories} defaults={defaults} save={draft => saveEntry(draft, entry)}
         remove={entry ? () => setModal({ type: 'delete-entry', entry }) : undefined} />
     }
+    if (modal?.type === 'decision') {
+      const { rule } = modal
+      dialogTitle = question(rule)
+      dialogBody = <PaymentDecision rule={rule} name={ruleName(rule)} submit={async (answer, cents, date) => {
+        await commit(current => {
+          if (answer === 'stop' || answer === 'later') {
+            const item = current.rules[unchangedIndex(current.rules, rule)]
+            if (answer === 'stop') item.active = false
+            else {
+              if (item.frequency !== 'once' || date <= dateKey() || date > '9999-12-31') throw new Error('Укажите будущую дату.')
+              item.start = date
+            }
+          } else resolvePayment(current, rule, dateKey(), answer === 'record' ? { cents, date } : undefined)
+        })
+        closeModal()
+        notify({ record: 'Операция записана', skip: 'Дата пропущена', stop: 'Напоминания остановлены', later: 'Напоминание перенесено' }[answer])
+      }} />
+    }
     if (modal?.type === 'rule') {
       const { rule } = modal
-      dialogTitle = rule ? 'Редактировать платёж' : 'Новый регулярный платёж'
-      dialogBody = <OperationEditor {...categoryTools} isRule initial={rule} categories={ledger.categories} defaults={defaults} save={draft => saveRule(draft, rule)}
+      dialogTitle = rule ? 'Изменить платёж' : modal.once ? 'Разовый платёж' : 'Новый платёж'
+      dialogBody = <OperationEditor {...categoryTools} oneTime={modal.once} isRule initial={rule} categories={ledger.categories} defaults={defaults} save={draft => saveRule(draft, rule)}
         remove={rule ? () => setModal({ type: 'delete-rule', rule }) : undefined} />
     }
     if (inlineKind && (modal?.type === 'entry' || modal?.type === 'rule')) {
@@ -710,8 +793,8 @@ function App() {
     }
     if (modal?.type === 'delete-rule') {
       const { rule } = modal
-      dialogTitle = 'Удалить регулярный платёж?'
-      dismissDialog = () => setModal({ type: 'rule', rule })
+      dialogTitle = 'Удалить платёж из расписания?'
+      dismissDialog = finished(rule) ? closeModal : () => setModal({ type: 'rule', rule })
       dialogBody = <Confirm description="Расписание будет удалено. Уже добавленные операции останутся в истории." label="Удалить"
         close={dismissDialog} confirm={async () => {
           await commit(current => { current.rules.splice(unchangedIndex(current.rules, rule), 1) })

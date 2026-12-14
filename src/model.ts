@@ -1,12 +1,13 @@
 export type Kind = 'expense' | 'income'
 export type Theme = 'dark' | 'light'
 export type Period = 'day' | 'week' | 'month' | 'year'
-export type Frequency = 'weekly' | 'monthly' | 'yearly'
+export type Frequency = 'once' | 'weekly' | 'monthly' | 'yearly'
 
 export const palette = ['#7590ff', '#48d9aa', '#ffb361', '#f583ad', '#ae92f9', '#5ecbfa', '#f7d365', '#ff836d'] as const
 
 export const categoryIcons = [
   'basket', 'car', 'coffee', 'home', 'heart', 'shopping', 'game', 'wallet', 'gift', 'plane', 'book', 'paw',
+  'repeat', 'trend', 'percent', 'medal', 'landmark', 'fuel', 'wifi', 'music', 'dumbbell', 'train', 'baby', 'wrench', 'film', 'laptop', 'pig',
   'phone', 'shirt', 'card', 'graduation', 'keys', 'banknote', 'utensils', 'briefcase', 'dot',
 ] as const
 export type CategoryIcon = typeof categoryIcons[number]
@@ -42,6 +43,10 @@ export interface Rule {
   frequency: Frequency
   nextIndex: number
   active: boolean
+  subscription?: boolean
+  manual?: boolean
+  limit?: number
+  completed?: number
 }
 
 export interface Ledger {
@@ -54,14 +59,21 @@ export interface Ledger {
 const defaultCategories: Category[] = [
   { id: 'food', name: 'Продукты', color: palette[0], icon: 'basket', kind: 'expense' },
   { id: 'transport', name: 'Транспорт', color: palette[1], icon: 'car', kind: 'expense' },
-  { id: 'cafes', name: 'Кафе', color: palette[2], icon: 'coffee', kind: 'expense' },
-  { id: 'housing', name: 'Дом', color: palette[4], icon: 'home', kind: 'expense' },
+  { id: 'cafes', name: 'Кафе и рестораны', color: palette[2], icon: 'coffee', kind: 'expense' },
+  { id: 'housing', name: 'Жильё', color: palette[4], icon: 'home', kind: 'expense' },
   { id: 'health', name: 'Здоровье', color: palette[3], icon: 'heart', kind: 'expense' },
   { id: 'shopping', name: 'Покупки', color: palette[5], icon: 'shopping', kind: 'expense' },
-  { id: 'leisure', name: 'Досуг', color: palette[6], icon: 'game', kind: 'expense' },
+  { id: 'leisure', name: 'Развлечения', color: palette[6], icon: 'game', kind: 'expense' },
+  { id: 'mobile', name: 'Связь', color: palette[5], icon: 'phone', kind: 'expense' },
+  { id: 'subscriptions', name: 'Подписки', color: palette[4], icon: 'repeat', kind: 'expense' },
+  { id: 'clothing', name: 'Одежда', color: palette[7], icon: 'shirt', kind: 'expense' },
   { id: 'other-expense', name: 'Другое', color: '#a1a9bb', icon: 'dot', kind: 'expense' },
   { id: 'salary', name: 'Зарплата', color: palette[1], icon: 'wallet', kind: 'income' },
   { id: 'gifts', name: 'Подарки', color: palette[3], icon: 'gift', kind: 'income' },
+  { id: 'side-job', name: 'Подработка', color: palette[5], icon: 'briefcase', kind: 'income' },
+  { id: 'bonus', name: 'Премии', color: palette[6], icon: 'medal', kind: 'income' },
+  { id: 'cashback', name: 'Кешбэк', color: palette[4], icon: 'percent', kind: 'income' },
+  { id: 'interest', name: 'Проценты', color: palette[2], icon: 'trend', kind: 'income' },
   { id: 'other-income', name: 'Другое', color: palette[0], icon: 'dot', kind: 'income' },
 ]
 
@@ -71,6 +83,16 @@ export function newLedger(): Ledger {
 
 function categoryKey(kind: Kind, name: string) {
   return kind + ':' + name.trim().normalize().toLocaleLowerCase('ru')
+}
+
+export function addPlanCategories(ledger: Ledger) {
+  const additions = ['mobile', 'subscriptions', 'clothing', 'side-job', 'bonus', 'cashback', 'interest']
+  for (const item of defaultCategories) {
+    if (!additions.includes(item.id) || ledger.categories.some(c => c.id === item.id ||
+      categoryKey(c.kind, c.name) === categoryKey(item.kind, item.name))) continue
+    const index = ledger.categories.findIndex(c => c.id === 'other-' + item.kind)
+    ledger.categories.splice(index < 0 ? ledger.categories.length : index, 0, { ...item })
+  }
 }
 
 function getCategory(ledger: Ledger, id: string) {
@@ -263,12 +285,14 @@ export function categoryTotals(entries: Entry[], categories: Category[]) {
 }
 
 export const frequencies: Record<Frequency, string> = {
+  once: 'Один раз',
   weekly: 'Каждую неделю',
   monthly: 'Каждый месяц',
   yearly: 'Каждый год',
 }
 
 export function occurrence(rule: Pick<Rule, 'start' | 'frequency'>, index: number) {
+  if (rule.frequency === 'once') return index === 0 ? rule.start : ''
   if (rule.frequency === 'weekly') return offsetDay(rule.start, index * 7)
   const start = dateFromKey(rule.start)
   const months = index * (rule.frequency === 'monthly' ? 1 : 12)
@@ -293,22 +317,52 @@ export function nextOccurrenceIndex(rule: Pick<Rule, 'start' | 'frequency'>, fro
   return lower
 }
 
+export function finished(rule: Rule) {
+  return rule.limit !== undefined && (rule.completed ?? 0) >= rule.limit
+}
+
+export function awaitingPayment(rule: Rule, today: string) {
+  const date = occurrence(rule, rule.nextIndex)
+  return rule.active && rule.manual && !finished(rule) && validDate(date) && date <= today
+}
+
+function recordPayment(ledger: Ledger, rule: Rule, id: string, date: string, cents: number) {
+  ledger.entries.push({
+    id, date, ruleId: rule.id, kind: rule.kind, cents,
+    categoryId: rule.categoryId, note: rule.note, createdAt: Date.now(),
+  })
+  if (rule.limit !== undefined) rule.completed = (rule.completed ?? 0) + 1
+}
+
+export function resolvePayment(ledger: Ledger, original: Rule, today: string, payment?: { cents: number; date: string }) {
+  const rule = ledger.rules[unchangedIndex(ledger.rules, original)]
+  if (!awaitingPayment(rule, today)) throw new Error('Платёж уже обработан или ещё не наступил.')
+  const id = `recurring:${rule.id}:${occurrence(rule, rule.nextIndex)}`
+  if (!payment && rule.frequency === 'once') throw new Error('Перенесите разовый платёж на другую дату.')
+  if (payment) {
+    if (!validDate(payment.date) || payment.date > today || !validCents(payment.cents)) throw new Error('Проверьте сумму и дату.')
+    if (ledger.entries.some(entry => entry.id === id)) throw new Error('Эта запись уже есть в журнале.')
+    recordPayment(ledger, rule, id, payment.date, payment.cents)
+  }
+  rule.nextIndex++
+}
+
 export function applyDueRules(ledger: Ledger, today: string): boolean {
   let changed = false
   let known: Set<string> | undefined
   for (const rule of ledger.rules) {
-    if (!rule.active) continue
-    for (let date = occurrence(rule, rule.nextIndex); validDate(date) && date <= today; date = occurrence(rule, rule.nextIndex)) {
+    if (!rule.active || finished(rule)) continue
+    while (!finished(rule)) {
+      const date = occurrence(rule, rule.nextIndex)
+      if (!validDate(date) || date > today) break
       const id = `recurring:${rule.id}:${date}`
       known ??= new Set(ledger.entries.map(entry => entry.id))
       if (!known.has(id)) {
-        ledger.entries.push({
-          id, date, ruleId: rule.id, kind: rule.kind, cents: rule.cents,
-          categoryId: rule.categoryId, note: rule.note, createdAt: Date.now(),
-        })
+        if (rule.manual) break
+        recordPayment(ledger, rule, id, date, rule.cents)
         known.add(id)
       }
-      rule.nextIndex += 1
+      rule.nextIndex++
       changed = true
     }
   }
@@ -316,7 +370,7 @@ export function applyDueRules(ledger: Ledger, today: string): boolean {
 }
 
 export function createBackup(ledger: Ledger) {
-  return JSON.stringify({ format: backupFormat, version: 1, exportedAt: new Date().toISOString(), ledger }, null, 2)
+  return JSON.stringify({ format: backupFormat, version: ledger.rules.some(r => r.manual || r.limit) ? 2 : 1, exportedAt: new Date().toISOString(), ledger }, null, 2)
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -345,7 +399,7 @@ export function readBackup(text: string): Ledger {
 
 function readBackupData(parsed: unknown): Ledger {
   const invalid = invalidBackup
-  if (!record(parsed) || parsed.format !== backupFormat || parsed.version !== 1 || !record(parsed.ledger)) throw invalid()
+  if (!record(parsed) || parsed.format !== backupFormat || (parsed.version !== 1 && parsed.version !== 2) || !record(parsed.ledger)) throw invalid()
   const { categories, entries, rules, theme } = parsed.ledger
   if (!Array.isArray(categories) || !Array.isArray(entries) || !Array.isArray(rules) || (theme !== 'dark' && theme !== 'light')) throw invalid()
 
@@ -374,9 +428,15 @@ function readBackupData(parsed: unknown): Ledger {
   const ruleIds = new Set<string>()
   for (const rule of rules) {
     if (!record(rule) || !validId(rule.id) || ruleIds.has(rule.id) || !validOperation(rule) ||
-      !validDate(rule.start) || (rule.frequency !== 'weekly' && rule.frequency !== 'monthly' && rule.frequency !== 'yearly') ||
+      !validDate(rule.start) || (rule.frequency !== 'once' && rule.frequency !== 'weekly' && rule.frequency !== 'monthly' && rule.frequency !== 'yearly') ||
       typeof rule.active !== 'boolean' || typeof rule.nextIndex !== 'number' ||
       !Number.isSafeInteger(rule.nextIndex) || rule.nextIndex < 0 || rule.nextIndex > 600_000) throw invalid()
+    if (rule.frequency === 'once' && (rule.limit !== 1 || rule.nextIndex !== (rule.completed ?? 0))) throw invalid()
+    if (rule.subscription !== undefined && (typeof rule.subscription !== 'boolean' || (rule.subscription && !rule.manual))) throw invalid()
+    if (rule.manual !== undefined && typeof rule.manual !== 'boolean') throw invalid()
+    if (rule.limit !== undefined && (typeof rule.limit !== 'number' || !Number.isInteger(rule.limit) || rule.limit < 1 || rule.limit > 999)) throw invalid()
+    if (rule.completed !== undefined && (typeof rule.completed !== 'number' || !Number.isInteger(rule.completed) ||
+      typeof rule.limit !== 'number' || rule.completed < 0 || rule.completed > rule.limit)) throw invalid()
     ruleIds.add(rule.id)
   }
   return { categories: categories as Category[], entries: entries as Entry[], rules: rules as Rule[], theme }
@@ -490,7 +550,8 @@ export function upcomingExpenses(rules: Rule[], today: string) {
   for (const rule of rules) {
     if (!rule.active || rule.kind !== 'expense') continue
     let index = Math.max(rule.nextIndex, nextOccurrenceIndex(rule, offsetDay(today, 1)))
-    for (let date = occurrence(rule, index); validDate(date) && date < end; date = occurrence(rule, ++index)) {
+    const remaining = rule.limit === undefined ? Infinity : rule.limit - (rule.completed ?? 0)
+    for (let date = occurrence(rule, index); index - rule.nextIndex < remaining && validDate(date) && date < end; date = occurrence(rule, ++index)) {
       payments.push({ rule, date })
     }
   }

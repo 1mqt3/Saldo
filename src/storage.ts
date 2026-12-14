@@ -1,10 +1,10 @@
-import { applyDueRules, dateKey, newLedger } from './model.ts'
+import { addPlanCategories, applyDueRules, dateKey, newLedger } from './model.ts'
 import type { Ledger } from './model.ts'
 
 const databaseName = 'saldo-finance'
 const storeName = 'finance'
 const stateKey = 'ledger'
-const databaseVersion = 2
+const databaseVersion = 3
 const backupStore = 'backups'
 const migrationKey = 'before-migration'
 const restoreKey = 'before-restore'
@@ -15,6 +15,15 @@ function openDatabase(): Promise<IDBDatabase> {
   connection = new Promise((resolve, reject) => {
     const request = indexedDB.open(databaseName, databaseVersion)
     request.onupgradeneeded = event => {
+      if (event.oldVersion > 0 && event.oldVersion < 3) {
+        const finance = request.transaction!.objectStore(storeName)
+        const current = finance.get(stateKey)
+        current.onsuccess = () => {
+          if (!current.result) return
+          addPlanCategories(current.result)
+          finance.put(current.result, stateKey)
+        }
+      }
       if (event.oldVersion < 1) request.result.createObjectStore(storeName)
       if (event.oldVersion < 2) {
         const backups = request.result.createObjectStore(backupStore)

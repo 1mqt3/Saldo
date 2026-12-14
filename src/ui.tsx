@@ -3,11 +3,12 @@ import type { FormEvent, ReactNode } from 'react'
 import {
   ArrowDownLeft, ArrowUpRight, Banknote, BookOpen, BriefcaseBusiness, CalendarDays, CarFront, Check, ChevronLeft,
   ChevronRight, Circle, Coffee, CreditCard, Gamepad2, Gift, GraduationCap, HeartPulse, House, KeyRound, PawPrint, Plane,
+  Repeat2, TrendingUp, Percent, Medal, Landmark, Fuel, Wifi, Music, Dumbbell, TrainFront, Baby, Wrench, Film, Laptop, PiggyBank,
   Pencil, Search, Plus, ReceiptText, Shirt, ShoppingBag, ShoppingBasket, Smartphone, Trash2, Utensils, Wallet, X,
 } from 'lucide-react'
 import {
   categoryIcons, categoryTotals, dateKey, dateLabel, formatAmount, frequencies, money as rubles,
-  nextOccurrenceIndex, offsetDay, palette, calculateAmount, monthLabel,
+  occurrence, nextOccurrenceIndex, offsetDay, palette, calculateAmount, monthLabel,
 } from './model.ts'
 import type { Category, CategoryDetails, CategoryIcon, Entry, Frequency, Kind, Rule } from './model.ts'
 
@@ -30,6 +31,8 @@ export function MonthPicker({ value, today, choose }: { value: string; today: st
 }
 
 const iconMap = {
+  repeat: Repeat2, trend: TrendingUp, percent: Percent, medal: Medal, landmark: Landmark, fuel: Fuel, wifi: Wifi,
+  music: Music, dumbbell: Dumbbell, train: TrainFront, baby: Baby, wrench: Wrench, film: Film, laptop: Laptop, pig: PiggyBank,
   basket: ShoppingBasket, car: CarFront, coffee: Coffee, home: House, heart: HeartPulse,
   shopping: ShoppingBag, game: Gamepad2, wallet: Wallet, gift: Gift, plane: Plane,
   book: BookOpen, paw: PawPrint, dot: Circle,
@@ -211,10 +214,12 @@ export interface OperationDraft {
   note: string
   date: string
   frequency: Frequency
+  mode: string
+  limit?: number
 }
 
-export function OperationEditor({ inlineKind, setInlineKind, createCategory, categories, initial, isRule, defaults, save, remove, repeat }: {
-  inlineKind: Kind | null; setInlineKind: (kind: Kind | null) => void
+export function OperationEditor({ oneTime, inlineKind, setInlineKind, createCategory, categories, initial, isRule, defaults, save, remove, repeat }: {
+  oneTime?: boolean; inlineKind: Kind | null; setInlineKind: (kind: Kind | null) => void
   createCategory: (details: CategoryDetails, kind: Kind) => Promise<string>
   repeat?: () => void; categories: Category[]; initial?: Entry | Rule; isRule?: boolean; defaults: Partial<Record<Kind, string>>
   save: (draft: OperationDraft) => Promise<void>; remove?: () => void
@@ -226,12 +231,19 @@ export function OperationEditor({ inlineKind, setInlineKind, createCategory, cat
   const [chosen, setChosen] = useState<Partial<Record<Kind, string>>>(initial ? { [initial.kind]: initial.categoryId } : {})
   const [note, setNote] = useState(initial?.note ?? '')
   const [date, setDate] = useState(initial ? ('date' in initial ? initial.date : initial.start) : dateKey())
-  const [frequency, setFrequency] = useState<Frequency>(initial && 'frequency' in initial ? initial.frequency : 'monthly')
+  const [frequency, setFrequency] = useState<Frequency>(initial && 'frequency' in initial ? initial.frequency : oneTime ? 'once' : 'monthly')
+  const rule = initial && 'frequency' in initial ? initial : undefined
+  const [mode, setMode] = useState(rule?.subscription ? 'subscription' : rule?.manual || oneTime ? 'manual' : 'auto')
+  const once = frequency === 'once'
+  const [limit, setLimit] = useState(rule?.limit?.toString() ?? '')
+  const completed = rule?.completed ?? 0
+  const [expandCategories, setExpandCategories] = useState(!isRule)
   const [details, setDetails] = useState(Boolean(initial || isRule))
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const available = categories.filter(category => category.kind === kind)
-  const categoryId = chosen[kind] || defaults[kind] || available[0]?.id
+  const suggested = mode === 'subscription' ? 'subscriptions' : 'other-' + kind
+  const categoryId = chosen[kind] || (isRule && available.find(item => item.id === suggested)?.id) || defaults[kind] || available[0]?.id
   const [reveal, setReveal] = useState(false)
   const masked = money !== rubles && !reveal
   const amountRef = useRef<HTMLInputElement>(null)
@@ -246,9 +258,9 @@ export function OperationEditor({ inlineKind, setInlineKind, createCategory, cat
     if (!categoryId || !date) { setError('Укажите категорию и дату.'); return }
     setError('')
     setPending(true)
-    const draft = { kind, cents, categoryId, note: note.trim(), date, frequency }
-    if (isRule && !initial) {
-      const count = nextOccurrenceIndex({ start: date, frequency }, offsetDay(dateKey(), 1))
+    const draft = { kind, cents, categoryId, note: note.trim(), date, frequency, mode, limit: once ? 1 : limit ? Number(limit) : undefined }
+    if (isRule && !initial && mode === 'auto') {
+      const count = Math.min(draft.limit ?? Infinity, nextOccurrenceIndex({ start: date, frequency }, offsetDay(dateKey(), 1)))
       if (count > 1) {
         setReview({ draft, count })
         setPending(false)
@@ -270,8 +282,9 @@ export function OperationEditor({ inlineKind, setInlineKind, createCategory, cat
     description={`С начала расписания по сегодня будет добавлено операций: ${review.count}. Общая сумма: ${money(review.draft.cents * review.count)}.`}
     label="Добавить" destructive={false} close={() => setReview(null)} confirm={() => save(review.draft)} />
 
-  return <form className="dialog-form" onSubmit={submit}>
-    <Choice label="Вид операции" items={kindChoices} value={kind} choose={setKind} />
+  const category = available.find(item => item.id === categoryId)
+  return <form className={isRule ? 'dialog-form plan-editor' : 'dialog-form'} onSubmit={submit}>
+    <Choice label="Вид операции" items={kindChoices} value={kind} choose={value => { setKind(value); if (value === 'income' && mode === 'subscription') setMode('manual') }} />
     <div className="amount-field">
       <label htmlFor={amountId}>Сумма</label>
       <div><input ref={amountRef} autoComplete="off" className={masked ? 'masked-input' : ''} id={amountId} inputMode="decimal" placeholder="0" value={amount} maxLength={80} required
@@ -290,27 +303,49 @@ export function OperationEditor({ inlineKind, setInlineKind, createCategory, cat
       </div>
       {/[+−-]/.test(amount) && calculated !== null && <output className="calc-result">= {masked ? '••••' : formatAmount(calculated) + ' ₽'}</output>}
     </div>
-    <fieldset className="category-field"><legend>Категория</legend>
+    {isRule && <button className="plan-category" type="button" aria-expanded={expandCategories} onClick={() => setExpandCategories(!expandCategories)}>
+      {category && <CategoryBadge category={category} />}<strong>{category?.name ?? 'Категория'}</strong><span>Изменить</span>
+    </button>}
+    {expandCategories && <fieldset className="category-field"><legend>Категория</legend>
       <div className="category-options">{available.map(category => <label className="category-option" key={category.id}>
         <input type="radio" name="operation-category" value={category.id} checked={categoryId === category.id}
-          onChange={() => setChosen({ ...chosen, [kind]: category.id })} />
+          onChange={() => { setChosen({ ...chosen, [kind]: category.id }); if (isRule) setExpandCategories(false) }} />
         <span><span style={{ color: category.color }}><CategoryGlyph icon={category.icon} size={16} /></span>{category.name}</span>
       </label>)}
         <button type="button" className="add-inline" onClick={() => setInlineKind(kind)}><Plus size={16} /> Новая</button>
       </div>
-    </fieldset>
-    {isRule && <label className="form-field">Повтор<select value={frequency} onChange={event => setFrequency(event.target.value as Frequency)}>
-      {Object.entries(frequencies).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-    </select></label>}
+    </fieldset>}
+    {isRule && <div className={once ? 'plan-options once' : 'plan-options'}><label className="form-field">Повтор<select value={frequency} onChange={event => {
+        const value = event.target.value as Frequency
+        if (value === 'once') setMode('manual')
+        if (once) setLimit('')
+        setFrequency(value)
+      }}>
+      {Object.entries(frequencies).filter(([key]) => !rule || (rule.frequency === 'once') === (key === 'once')).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+    </select></label>
+      {!once && <label className="form-field">Платежей<input type="number" min={Math.max(1, completed)} max={999} step={1} inputMode="numeric"
+        placeholder="Бессрочно" value={limit} onChange={event => setLimit(event.target.value)} /></label>}
+    </div>}
     {!isRule && !initial && <div className="quick-date">
       <button type="button" aria-pressed={date === dateKey()} onClick={() => setDate(dateKey())}>Сегодня</button>
       <button type="button" aria-pressed={date === offsetDay(dateKey(), -1)} onClick={() => setDate(offsetDay(dateKey(), -1))}>Вчера</button>
       <button type="button" aria-expanded={details} onClick={() => setDetails(true)}><CalendarDays size={16} /> Дата и заметка</button>
     </div>}
     {details && <div className="detail-fields">
-      <label className="form-field">{isRule ? 'Первый платёж' : 'Дата'}<input type="date" value={date} min="1900-01-01" max={isRule ? '9999-12-31' : dateKey()} required
+      <label className="form-field">{isRule && !once ? 'Первый платёж' : 'Дата'}<input type="date" value={date} min="1900-01-01" max={isRule ? '9999-12-31' : dateKey()} required
         onChange={event => setDate(event.target.value)} /></label>
-      <label className="form-field">Заметка<input value={note} placeholder="Необязательно" maxLength={100} onChange={event => setNote(event.target.value)} /></label>
+      <label className="form-field">{isRule ? 'Название' : 'Заметка'}<input value={note} placeholder={once ? 'Кому вернуть' : isRule ? 'Например, кредит' : 'Необязательно'} maxLength={100} onChange={event => setNote(event.target.value)} /></label>
+    </div>}
+    {isRule && <div className="plan-mode">
+      <label className="form-field">Как записывать<select value={mode} onChange={event => setMode(event.target.value)}>
+        <option value="auto">Автоматически</option>
+        <option value="manual">С подтверждением</option>
+        {kind === 'expense' && !once && <option value="subscription">Спрашивать о продлении</option>}
+      </select></label>
+      <small>{mode === 'auto' ? 'Запись появится датой по графику, даже если открыть приложение позже.'
+        : mode === 'subscription' ? 'В день платежа спросим «Продлеваем подписку?»' : once ? 'Напомним в выбранный день. Баланс изменится после подтверждения.' : 'Можно уточнить сумму и дату или пропустить платёж.'}</small>
+      {!once && limit && calculated && Number(limit) >= Math.max(1, completed) && Number(limit) <= 999 &&
+        <div className="plan-total">Осталось: {Number(limit) - completed} × {money(calculated)} <b>{money(calculated * (Number(limit) - completed))}</b></div>}
     </div>}
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="dialog-actions">
@@ -322,6 +357,9 @@ export function OperationEditor({ inlineKind, setInlineKind, createCategory, cat
 }
 
 const glyphLabels: Record<CategoryIcon, string> = {
+  repeat: 'Подписки', trend: 'Проценты', percent: 'Кешбэк', medal: 'Премия', landmark: 'Банк', fuel: 'Топливо',
+  wifi: 'Интернет', music: 'Музыка', dumbbell: 'Спорт', train: 'Поезд', baby: 'Дети', wrench: 'Ремонт', film: 'Кино',
+  laptop: 'Компьютер', pig: 'Накопления',
   basket: 'Продукты', car: 'Транспорт', coffee: 'Кофе', home: 'Дом', heart: 'Здоровье',
   shopping: 'Покупки', game: 'Игры', wallet: 'Кошелёк', gift: 'Подарок', plane: 'Самолёт',
   book: 'Книга', paw: 'Лапа', dot: 'Круг',
@@ -446,4 +484,44 @@ export function useInstallPrompt() {
     return true
   }
   return { installed, install }
+}
+
+export function PaymentDecision({ rule, name, submit }: {
+  rule: Rule; name: string
+  submit: (answer: 'record' | 'skip' | 'stop' | 'later', cents: number, date: string) => Promise<void>
+}) {
+  const planned = occurrence(rule, rule.nextIndex)
+  const money = useContext(MoneyDisplay)
+  const [amount, setAmount] = useState(formatAmount(rule.cents))
+  const [date, setDate] = useState(planned)
+  const [postpone, setPostpone] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  async function answer(action: 'record' | 'skip' | 'stop' | 'later') {
+    if (pending) return
+    const cents = calculateAmount(amount)
+    if (action === 'record' && (!cents || !date || date > dateKey())) { setError('Проверьте сумму и дату.'); return }
+    setPending(true)
+    try { await submit(action, cents ?? rule.cents, action === 'later' ? postpone : date) }
+    catch (cause) { setError((cause as Error).message); setPending(false) }
+  }
+  return <div className="dialog-form decision">
+    <strong>{name} · {dateLabel(planned)} · {money(rule.cents)}</strong>
+    <details><summary>Изменить сумму или дату на этот раз</summary>
+      <div className="detail-fields">
+        <label className="form-field">Сумма, ₽<input inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} /></label>
+        <label className="form-field">Дата<input type="date" min="1900-01-01" max={dateKey()} value={date} onChange={e => setDate(e.target.value)} /></label>
+      </div>
+    </details>
+    {error && <p className="form-error" role="alert">{error}</p>}
+    <button className="primary" disabled={pending} onClick={() => void answer('record')}>{rule.subscription ? 'Да, записать расход' : 'Записать в журнал'}</button>
+    {rule.frequency === 'once'
+      ? <details><summary>Перенести напоминание</summary>
+          <label className="form-field">Новая дата<input type="date" min={offsetDay(dateKey(), 1)} max="9999-12-31" value={postpone} onChange={e => setPostpone(e.target.value)} /></label>
+          <button className="secondary" disabled={pending || !postpone || postpone <= dateKey()} onClick={() => void answer('later')}>Перенести</button>
+        </details>
+      : <button className="secondary" disabled={pending} onClick={() => void answer('skip')}>Пропустить этот раз</button>}
+    {rule.subscription && <button className="text-link" disabled={pending} onClick={() => void answer('stop')}>Не продлеваю · остановить напоминания</button>}
+    <small>{rule.subscription ? 'Ответ меняет только учёт в «Сальдо». Управлять подпиской нужно в самом сервисе.' : rule.frequency === 'once' ? 'После записи напоминание завершится.' : 'Сумму и дату можно изменить только для этой записи. Пропуск не считается выплатой.'}</small>
+  </div>
 }

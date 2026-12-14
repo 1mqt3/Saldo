@@ -772,3 +772,35 @@ legend { margin: 0 0 6px; padding: 0; }
 @media (max-width: 359px) {
   .category-editor fieldset:last-of-type .swatches { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
+
+.plan-editor, .decision { grid-template-columns: minmax(0, 1fr); }
+.plan-options, .plan-actions { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 9px; }
+.plan-options.once { grid-template-columns: 1fr; }
+.plan-options label, .plan-mode label { min-width: 0; }
+.plan-category, .due-banner, .answer-plan, .plan-progress, .plan-total {
+  display: flex; align-items: center; gap: 9px; width: 100%; text-align: left;
+}
+.plan-category { padding: 5px 10px; background: var(--panel-raised); border-radius: 12px; font-size: .9rem; }
+.plan-category strong, .due-banner > span, .reminder-setting > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.plan-category > span:last-child, .answer-plan { color: var(--accent-bright); font-weight: 750; font-size: .84rem; }
+.plan-mode small, .decision small, .due-banner small, .reminder-setting small {
+  display: block; font-size: .8rem; color: var(--muted); line-height: 1.4; margin-top: 5px; font-weight: 570;
+}
+.plan-total { margin-top: 8px; padding: 10px; border-radius: 10px; justify-content: space-between; background: var(--selected); flex-wrap: wrap; font-size: .83rem; }
+.plan-row { padding-block: 6px 12px; }
+.plan-progress { font-size: .78rem; color: var(--muted); padding-inline: 5px; }
+.plan-progress progress { flex: 1; min-width: 20px; height: 7px; accent-color: var(--accent-bright); }
+.answer-plan { padding: 8px 12px; min-height: 42px; margin-top: 9px; border-radius: 10px; background: var(--selected); justify-content: space-between; }
+.due-banner { padding: 14px; margin-top: 12px; background: var(--selected); font-size: .92rem; }
+.due-banner svg { color: var(--accent-bright); }
+.decision summary, .completed-plans summary { color: var(--accent-bright); font-weight: 730; font-size: .88rem; padding: 13px 0; cursor: pointer; }
+.decision strong { overflow-wrap: anywhere; }
+.decision .text-link { justify-content: center; text-align: center; }
+.decision details button { margin-top: 9px; width: 100%; }
+.reminder-setting { font-size: .86rem; }
+.reminder-setting .switch { pointer-events: none; }
+@media (max-width: 375px) {
+  .plan-actions button { padding: 6px; font-size: .82rem; }
+  .plan-options { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); }
+  .plan-options .form-field select { font-size: .84rem; padding-left: 6px; padding-right: 22px; background-position: right 4px center; }
+}
