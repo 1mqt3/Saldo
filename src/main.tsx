@@ -12,7 +12,7 @@ import {
   money as rubles, expenseComparison, dailyAverage, upcomingExpenses, monthLabel, nextOccurrenceIndex, occurrence, offsetDay, offsetMonth, periodLabel, rangeFor,
   readBackup, readImport, recentCategories, saveCategory, shiftPeriod, totals, unchangedIndex,
 } from './model.ts'
-import type { Category, DataImport, Entry, Kind, Ledger, Period, Rule } from './model.ts'
+import type { Category, CategoryDetails, DataImport, Entry, Kind, Ledger, Period, Rule } from './model.ts'
 import { dailyBackups, readDailyBackup, hasRestoreBackup, readMigrationBackup, readRestoreBackup, updateLedger, type LedgerChange } from './storage.ts'
 import { checkAndroidUpdate, isAndroid, saldoAndroid, setAndroidBarStyle } from './android.ts'
 import type { AndroidInfo } from './android.ts'
@@ -31,7 +31,7 @@ type Modal =
   | { type: 'pick-month'; stats: boolean }
   | { type: 'breakdown'; id: string }
   | { type: 'rule'; rule?: Rule }
-  | { type: 'category'; category?: Category }
+  | { type: 'category'; category?: Category; fromList?: Kind }
   | { type: 'manage-categories'; kind: Kind }
   | { type: 'delete-category'; category: Category }
   | { type: 'delete-entry'; entry: Entry }
@@ -128,6 +128,14 @@ function App() {
   function notify(message: string, error = false) { setToast({ message, error }) }
   function navigate(destination: View) { window.location.hash = destination }
   function closeModal() { if (!installingUpdate) setModal(null) }
+  const [inlineKind, setInlineKind] = useState<Kind | null>(null)
+  async function createCategory(details: CategoryDetails, kind: Kind) {
+    let id = ''
+    await commit(current => { id = saveCategory(current, details, undefined, kind) })
+    return id
+  }
+  const categoryTools = { inlineKind, setInlineKind, createCategory }
+
   function manageCategories(kind: Kind) { setModal({ type: 'manage-categories', kind }) }
 
   async function refresh() {
@@ -572,7 +580,7 @@ function App() {
                 </button>
               })}
               <button className="settings-row new-category" onClick={() => setModal({ type: 'category' })}>
-                <Plus className="tile" /><span>Создать категорию расходов</span>
+                <Plus className="tile" /><span>Создать категорию</span>
               </button>
             </div>
           </section>
@@ -640,33 +648,37 @@ function App() {
     if (modal?.type === 'entry') {
       const { entry, copy } = modal
       dialogTitle = entry ? 'Редактировать операцию' : copy ? 'Повторить операцию' : 'Новая операция'
-      dialogBody = <OperationEditor key={copy ? 'copy' : 'entry'} initial={entry ?? copy}
+      dialogBody = <OperationEditor {...categoryTools} key={copy ? 'copy' : 'entry'} initial={entry ?? copy}
         repeat={entry ? () => setModal({ type: 'entry', copy: { ...entry, date: dateKey() } }) : undefined} categories={ledger.categories} defaults={defaults} save={draft => saveEntry(draft, entry)}
         remove={entry ? () => setModal({ type: 'delete-entry', entry }) : undefined} />
     }
     if (modal?.type === 'rule') {
       const { rule } = modal
       dialogTitle = rule ? 'Редактировать платёж' : 'Новый регулярный платёж'
-      dialogBody = <OperationEditor isRule initial={rule} categories={ledger.categories} defaults={defaults} save={draft => saveRule(draft, rule)}
+      dialogBody = <OperationEditor {...categoryTools} isRule initial={rule} categories={ledger.categories} defaults={defaults} save={draft => saveRule(draft, rule)}
         remove={rule ? () => setModal({ type: 'delete-rule', rule }) : undefined} />
+    }
+    if (inlineKind && (modal?.type === 'entry' || modal?.type === 'rule')) {
+      dialogTitle = inlineKind === 'expense' ? 'Категория расходов' : 'Категория доходов'
+      dismissDialog = () => setInlineKind(null)
     }
     if (modal?.type === 'manage-categories') {
       const { kind } = modal
-      const editable = ledger.categories.filter(category => category.kind === kind)
-      dialogTitle = kind === 'expense' ? 'Категории расходов' : 'Категории доходов'
-      dialogBody = <div className="dialog-form">
-        {editable.length > 0
-          ? <CategorySettingsList categories={editable} edit={category => setModal({ type: 'category', category })} />
-          : <p className="confirm-copy">Категорий пока нет.</p>}
-      </div>
+      dialogTitle = 'Категории'
+      dialogBody = <CategorySettingsList key={kind} kind={kind} choose={manageCategories}
+        categories={ledger.categories.filter(category => category.kind === kind)}
+        add={() => setModal({ type: 'category', fromList: kind })}
+        edit={category => setModal({ type: 'category', category })} />
     }
     if (modal?.type === 'category') {
-      const { category } = modal
-      dialogTitle = category ? 'Редактировать категорию' : 'Новая категория'
-      if (category) dismissDialog = () => manageCategories(category.kind)
-      dialogBody = <CategoryEditor initial={category} save={async details => {
-        await commit(current => { saveCategory(current, details, category?.id) })
-        if (category) manageCategories(category.kind)
+      const { category, fromList } = modal
+      dialogTitle = category ? 'Изменить категорию' : 'Новая категория'
+      const back = category?.kind ?? fromList
+      if (back) dismissDialog = () => manageCategories(back)
+      dialogBody = <CategoryEditor initial={category} defaultKind={back} save={async (details, kind) => {
+        if (category) await commit(current => { saveCategory(current, details, category.id) })
+        else await createCategory(details, kind)
+        if (back) manageCategories(kind)
         else closeModal()
         notify(category ? 'Категория обновлена' : 'Категория создана')
       }} remove={category ? () => setModal({ type: 'delete-category', category }) : undefined} />

@@ -100,3 +100,14 @@ test('удаление стандартного «Другое» перенос�
   assert.equal(ledger.entries[1].categoryId, replacement.id)
   assert.deepEqual(readBackup(createBackup(ledger)), ledger)
 })
+
+test('новая категория доходов сохраняет тип, допускает одноимённый расход и переживает экспорт', () => {
+  const ledger = newLedger()
+  const details = { name: 'Фриланс', icon: 'wallet', color: '#113355' } as const
+  const id = saveCategory(ledger, details, undefined, 'income')
+  assert.throws(() => saveCategory(ledger, { ...details, name: ' фриланс ' }, undefined, 'income'), /уже есть/)
+  saveCategory(ledger, details, undefined, 'expense')
+  saveCategory(ledger, { ...details, name: 'Заказы' }, id)
+  const restored = readBackup(createBackup(ledger))
+  assert.deepEqual(restored.categories.find(item => item.id === id), { ...details, name: 'Заказы', id, kind: 'income' })
+})

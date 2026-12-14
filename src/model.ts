@@ -79,9 +79,9 @@ function getCategory(ledger: Ledger, id: string) {
   return category
 }
 
-export function saveCategory(ledger: Ledger, details: CategoryDetails, id?: string) {
+export function saveCategory(ledger: Ledger, details: CategoryDetails, id?: string, newKind: Kind = 'expense') {
   const existing = id === undefined ? undefined : getCategory(ledger, id)
-  const kind = existing?.kind ?? 'expense'
+  const kind = existing?.kind ?? newKind
   const name = details.name.trim()
   if (!name) throw new Error('Введите название.')
   if (name.length > 32) throw new Error('Название должно содержать не более 32 символов.')
@@ -90,8 +90,13 @@ export function saveCategory(ledger: Ledger, details: CategoryDetails, id?: stri
     throw new Error('Категория с таким названием уже есть.')
   }
   const changes = { name, color: details.color, icon: details.icon }
-  if (existing) Object.assign(existing, changes)
-  else ledger.categories.push({ ...changes, id: crypto.randomUUID(), kind })
+  if (existing) {
+    Object.assign(existing, changes)
+    return existing.id
+  }
+  const createdId = crypto.randomUUID()
+  ledger.categories.push({ ...changes, id: createdId, kind })
+  return createdId
 }
 
 export function categoryReplacement(ledger: Ledger, removed: Category) {

@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react'
 import {
   ArrowDownLeft, ArrowUpRight, Banknote, BookOpen, BriefcaseBusiness, CalendarDays, CarFront, Check, ChevronLeft,
   ChevronRight, Circle, Coffee, CreditCard, Gamepad2, Gift, GraduationCap, HeartPulse, House, KeyRound, PawPrint, Plane,
-  Plus, ReceiptText, Shirt, ShoppingBag, ShoppingBasket, Smartphone, Trash2, Utensils, Wallet, X,
+  Pencil, Search, Plus, ReceiptText, Shirt, ShoppingBag, ShoppingBasket, Smartphone, Trash2, Utensils, Wallet, X,
 } from 'lucide-react'
 import {
   categoryIcons, categoryTotals, dateKey, dateLabel, formatAmount, frequencies, money as rubles,
@@ -213,7 +213,9 @@ export interface OperationDraft {
   frequency: Frequency
 }
 
-export function OperationEditor({ categories, initial, isRule, defaults, save, remove, repeat }: {
+export function OperationEditor({ inlineKind, setInlineKind, createCategory, categories, initial, isRule, defaults, save, remove, repeat }: {
+  inlineKind: Kind | null; setInlineKind: (kind: Kind | null) => void
+  createCategory: (details: CategoryDetails, kind: Kind) => Promise<string>
   repeat?: () => void; categories: Category[]; initial?: Entry | Rule; isRule?: boolean; defaults: Partial<Record<Kind, string>>
   save: (draft: OperationDraft) => Promise<void>; remove?: () => void
 }) {
@@ -258,6 +260,12 @@ export function OperationEditor({ categories, initial, isRule, defaults, save, r
     finally { setPending(false) }
   }
 
+  if (inlineKind) return <CategoryEditor defaultKind={kind} fixedKind save={async details => {
+    const id = await createCategory(details, kind)
+    setChosen(previous => ({ ...previous, [kind]: id }))
+    setInlineKind(null)
+  }} />
+
   if (review) return <Confirm
     description={`С начала расписания по сегодня будет добавлено операций: ${review.count}. Общая сумма: ${money(review.draft.cents * review.count)}.`}
     label="Добавить" destructive={false} close={() => setReview(null)} confirm={() => save(review.draft)} />
@@ -287,7 +295,9 @@ export function OperationEditor({ categories, initial, isRule, defaults, save, r
         <input type="radio" name="operation-category" value={category.id} checked={categoryId === category.id}
           onChange={() => setChosen({ ...chosen, [kind]: category.id })} />
         <span><span style={{ color: category.color }}><CategoryGlyph icon={category.icon} size={16} /></span>{category.name}</span>
-      </label>)}</div>
+      </label>)}
+        <button type="button" className="add-inline" onClick={() => setInlineKind(kind)}><Plus size={16} /> Новая</button>
+      </div>
     </fieldset>
     {isRule && <label className="form-field">Повтор<select value={frequency} onChange={event => setFrequency(event.target.value as Frequency)}>
       {Object.entries(frequencies).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
@@ -319,24 +329,38 @@ const glyphLabels: Record<CategoryIcon, string> = {
   banknote: 'Купюра', utensils: 'Еда', briefcase: 'Работа',
 }
 
-export function CategorySettingsList({ categories, edit }: { categories: Category[]; edit?: (category: Category) => void }) {
-  return <div className={edit ? 'category-management-list' : 'settings-categories'}>{categories.map(category => {
-    const details = <><CategoryBadge category={category} /><span className="category-name">{category.name}</span></>
-    return edit
-      ? <button type="button" key={category.id} className="settings-category" onClick={() => edit(category)}
-          aria-label={`Редактировать категорию «${category.name}»`}>{details}<ChevronRight size={16} aria-hidden="true" /></button>
-      : <div key={category.id} className="settings-category">{details}</div>
-  })}</div>
+export function CategorySettingsList({ categories, kind, choose, add, edit }: {
+  categories: Category[]; kind: Kind; choose: (kind: Kind) => void; add: () => void; edit: (category: Category) => void
+}) {
+  const [query, setQuery] = useState('')
+  const visible = categories.filter(item => item.name.toLocaleLowerCase('ru').includes(query.trim().toLocaleLowerCase('ru')))
+  return <div className="dialog-form category-manager">
+    <Choice label="Категории" items={kindChoices} value={kind} choose={choose} />
+    {categories.length > 8 && <div className="search-box">
+      <Search size={17} /><input type="search" aria-label="Поиск категорий" placeholder="Найти категорию"
+        value={query} onChange={event => setQuery(event.target.value)} />
+    </div>}
+    <button className="add-category" onClick={add}><Plus size={19} /> Добавить категорию</button>
+    <div className="category-management-list">
+      {visible.map(category => <button type="button" key={category.id} className="settings-category" onClick={() => edit(category)}
+        aria-label={`Редактировать категорию «${category.name}»`}>
+        <CategoryBadge category={category} /><span className="category-name">{category.name}</span>
+        <Pencil size={16} aria-hidden="true" />
+      </button>)}
+      {!visible.length && <p className="section-description">Категория не найдена</p>}
+    </div>
+  </div>
 }
 
 const colorLabels = ['Синий', 'Зелёный', 'Оранжевый', 'Розовый', 'Лиловый', 'Голубой', 'Жёлтый', 'Коралловый']
 
-export function CategoryEditor({ initial, save, remove }: {
-  initial?: Category; save: (details: CategoryDetails) => Promise<void>; remove?: () => void
+export function CategoryEditor({ initial, save, remove, defaultKind, fixedKind }: {
+  initial?: Category; defaultKind?: Kind; fixedKind?: boolean; save: (details: CategoryDetails, kind: Kind) => Promise<void>; remove?: () => void
 }) {
+  const [kind, setKind] = useState<Kind>(initial?.kind ?? defaultKind ?? 'expense')
   const [name, setName] = useState(initial?.name ?? '')
   const [color, setColor] = useState<string>(initial?.color ?? palette[0])
-  const [icon, setIcon] = useState<CategoryIcon>(initial?.icon ?? 'dot')
+  const [icon, setIcon] = useState<CategoryIcon>(initial?.icon ?? (defaultKind === 'income' ? 'wallet' : 'basket'))
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const colors = initial && !palette.some(swatch => swatch === initial.color) ? [...palette, initial.color] : palette
@@ -345,13 +369,22 @@ export function CategoryEditor({ initial, save, remove }: {
     if (pending) return
     setError('')
     setPending(true)
-    try { await save({ name, color, icon }) }
+    try { await save({ name, color, icon }, kind) }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Не удалось сохранить категорию.') }
     finally { setPending(false) }
   }
-  return <form className="dialog-form" onSubmit={submit}>
-    <label className="form-field">Название<input data-initial-focus={initial ? undefined : ''} required maxLength={32} value={name} placeholder="Например, Путешествия"
-      onChange={event => { setName(event.target.value); setError('') }} /></label>
+  return <form className="dialog-form category-editor" onSubmit={submit}>
+    {!initial && !fixedKind && <Choice label="Тип категории" items={kindChoices} value={kind}
+      choose={value => { setKind(value); setError('') }} />}
+    <div className="category-name-field">
+      <span className="category-sample" style={{ backgroundColor: color + '26', color }}>
+        <CategoryGlyph icon={icon} size={27} />
+      </span>
+      <label className="form-field">{kind === 'expense' ? 'Название расхода' : 'Название дохода'}
+        <input autoFocus={!initial} data-initial-focus={initial ? undefined : ""} required maxLength={32} value={name}
+          placeholder={kind === 'expense' ? 'Например, Спорт' : 'Например, Премия'}
+          onChange={event => { setName(event.target.value); setError('') }} /></label>
+    </div>
     <fieldset><legend>Цвет</legend><div className="swatches">{colors.map((swatch, index) => <label className="swatch" key={swatch}>
       <input type="radio" name="color" aria-label={colorLabels[index] ?? 'Текущий цвет'}
         checked={swatch === color} onChange={() => setColor(swatch)} />
@@ -359,12 +392,12 @@ export function CategoryEditor({ initial, save, remove }: {
     </label>)}</div></fieldset>
     <fieldset><legend>Значок</legend><div className="swatches">{categoryIcons.map(glyph => <label className="swatch glyph-swatch" key={glyph}>
       <input type="radio" name="glyph" aria-label={glyphLabels[glyph]} checked={icon === glyph} onChange={() => setIcon(glyph)} />
-      <span><CategoryGlyph icon={glyph} /></span>
+      <span style={icon === glyph ? { color, backgroundColor: color + '26', borderColor: color } : undefined}><CategoryGlyph icon={glyph} /></span>
     </label>)}</div></fieldset>
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="dialog-actions">
       {remove && <button type="button" className="icon-button delete-button" aria-label="Удалить категорию" onClick={remove} disabled={pending}><Trash2 size={20} /></button>}
-      <button className="primary form-submit" type="submit" disabled={pending}>{initial ? 'Сохранить' : <><Plus size={18} /> Создать категорию</>}</button>
+      <button className="primary form-submit" type="submit" disabled={pending || !name.trim()}>{initial ? 'Сохранить' : <><Plus size={18} /> Создать категорию</>}</button>
     </div>
   </form>
 }
